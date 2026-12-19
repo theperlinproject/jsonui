@@ -38,10 +38,31 @@ void Evaluator::Measure(LNode& n, float pw, float ph, float fillW, float fillH, 
     // A stack panel with no size at all (implicit "default") also takes its children's sum inside a
     // parent whose extent comes from its children, where the parent's size would be circular.
     const bool implicitSize = isStack && !n.Get("size");
+    // A size-less stack whose visible children are all sized by their own content along its axis
+    // (pixels, "100%c"/"100%cm", label text) is as long as those children, like Bedrock: the
+    // vanilla hud_title_text stack (offset [0, -19], centred by its default anchor) then sits just
+    // above the screen's centre instead of filling the screen with its first line at the very top.
+    // Stacks with a parent-relative child keep the parent's extent (scroll_bar_and_track needs it).
+    const auto contentChildren = [&](bool vertical) {
+        bool any = false;
+        for (const auto& kid : n.kids) {
+            if (!kid->visible)
+                continue;
+            Dim kw, kh;
+            SizeSpecs(*kid, kw, kh);
+            const Dim& main = vertical ? kh : kw;
+            if (main.empty() || UsesParent(main) || (UsesKind(main, Term::Default) && !kid->IsLabel()))
+                return false;
+            any = true;
+        }
+        return any;
+    };
     const bool contentW =
-        fitted || (isStack && !stackVertical && (!Known(pw) || (implicitSize && parentWFromChildren)));
+        fitted || (isStack && !stackVertical &&
+                   (!Known(pw) || (implicitSize && (parentWFromChildren || contentChildren(false)))));
     const bool contentH =
-        fitted || (isStack && stackVertical && (!Known(ph) || (implicitSize && parentHFromChildren)));
+        fitted || (isStack && stackVertical &&
+                   (!Known(ph) || (implicitSize && (parentHFromChildren || contentChildren(true)))));
 
     Dim wd, hd;
     SizeSpecs(n, wd, hd);

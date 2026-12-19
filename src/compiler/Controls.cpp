@@ -51,6 +51,31 @@ std::string QualifiedTemplateKey(std::string_view reference, const std::string& 
     return key;
 }
 
+// "(...)" whose outer parentheses enclose the whole text and that parses as an expression.
+bool IsParenthesizedExpression(const std::string& text) {
+    if (text.size() < 2 || text.front() != '(' || text.back() != ')' || !IsExpression(text))
+        return false;
+    int depth = 0;
+    char quote = 0;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        if (quote) {
+            if (c == '\\' && i + 1 < text.size())
+                ++i;
+            else if (c == quote)
+                quote = 0;
+            continue;
+        }
+        if (c == '\'' || c == '"')
+            quote = c;
+        else if (c == '(')
+            ++depth;
+        else if (c == ')' && --depth == 0 && i + 1 != text.size())
+            return false; // "(a) + (b)": the first group closes early
+    }
+    return depth == 0 && !quote;
+}
+
 std::string Literal(const json::Value& v, bool expression) {
     switch (v.GetType()) {
     case json::Value::Type::Bool:
@@ -60,6 +85,11 @@ std::string Literal(const json::Value& v, bool expression) {
 
     case json::Value::Type::String: {
         if (!expression || (!v.IsLiteralString() && v.StringOrEmpty().size() > 1 && v.StringOrEmpty()[0] == '#'))
+            return v.StringOrEmpty();
+        // A variable holding an expression is spliced in as that expression, as Bedrock substitutes
+        // the variable's text: "$marker": "('%.4s' * $title)" in "($marker = '@@@1')" compares the
+        // title's first four characters. Quoting it compared the expression's source text instead.
+        if (!v.IsLiteralString() && IsParenthesizedExpression(v.StringOrEmpty()))
             return v.StringOrEmpty();
         std::string quoted = "'";
         for (const char c : v.StringOrEmpty()) {
