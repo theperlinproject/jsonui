@@ -362,6 +362,9 @@ struct LNode {
     bool layoutAnimationPending = false;
     std::string instanceKey;
     double initialAnimationAge = 0;
+    // The age came from a factory row with a stable identity. Such a row is the same item as it
+    // ages, so its age only seeds new animation tracks and must not force a rebuild.
+    bool animationAgeKeyed = false;
     json::Value bag = json::Value::MakeObject();
     // Child-bag entries are separate from private properties and shared through unchanged branches.
     std::shared_ptr<const json::Value> childBag;

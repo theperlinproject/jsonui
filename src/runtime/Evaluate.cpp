@@ -576,8 +576,10 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
             n->instanceKey += "id:";
             n->instanceKey += EscapeKey(c.identity);
         }
-        if (c.age > 0)
+        if (c.age > 0) {
             n->initialAnimationAge = c.age;
+            n->animationAgeKeyed = !c.identity.empty();
+        }
     }
     // Artwork visibility is separate from binding visibility: all state controls still
     // participate in binding evaluation, but only presented ones run their tracks.
@@ -601,7 +603,8 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
         n->memo->age = n->initialAnimationAge;
         if (auto reused =
                 TryReuse(n->instanceKey, node, factoryVars, parentLayer, inheritedAlpha, parentEnabled,
-                         parentVisible, runtimeName, artwork, n->initialAnimationAge, inheritedCreation,
+                         parentVisible, runtimeName, artwork,
+                         n->animationAgeKeyed ? -1.0 : n->initialAnimationAge, inheritedCreation,
                          creationProperties)) {
             if (parentRecord && parentRecord->memo)
                 Keep(*parentRecord->memo, *reused->memo);

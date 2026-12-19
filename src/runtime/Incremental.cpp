@@ -16,7 +16,7 @@ namespace {
 bool SameItems(const std::vector<FactoryItem>& a, const std::vector<FactoryItem>& b) {
     return std::ranges::equal(a, b, [](const FactoryItem& x, const FactoryItem& y) {
         return x.id == y.id && x.collection == y.collection && x.index == y.index &&
-               x.identity == y.identity && x.age == y.age && x.vars == y.vars && x.properties == y.properties &&
+               x.identity == y.identity && (!x.identity.empty() || x.age == y.age) && x.vars == y.vars && x.properties == y.properties &&
                x.name == y.name;
     });
 }
@@ -373,7 +373,7 @@ std::unique_ptr<LNode> Evaluator::TryReuse(const std::string& key, const Node& n
         return memo.stale ? nullptr : (why = "creation properties", rebuild());
     if (memo.stale || memo.adopted || !memo.reusable || memo.node != &node ||
         memo.parentEnabled != parentEnabled || memo.parentVisible != parentVisible ||
-        memo.artwork != artwork || memo.age != age || memo.artworkActive != artworkAnimationActive ||
+        memo.artwork != artwork || (age >= 0 && memo.age != age) || memo.artworkActive != artworkAnimationActive ||
         memo.hasRuntimeName != (runtimeName != nullptr) ||
         (runtimeName && memo.runtimeName != runtimeName))
         return memo.stale ? nullptr : (why = "inputs", rebuild());

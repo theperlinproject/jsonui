@@ -322,5 +322,53 @@ int main() {
     clonedDepartures.set_factory("clones", {train});
     CHECK(find(clonedDepartures.layout(view), "detail").text == "Cancelled");
 
+    // Chat-style rows: a factory item keeps its identity while its age grows every tick. Ageing
+    // alone must not rebuild the rows (it only seeds new animation tracks), so an unrelated
+    // re-evaluation reuses every message.
+    value chatDocument;
+    CHECK(value::Parse(R"UI({
+        "namespace":"chatui",
+        "row":{"type":"panel","size":["100%","100%c"],"controls":[
+            {"bg":{"type":"image","size":["100%","100%c"],"controls":[
+                {"line":{"type":"label","localize":false,"size":["100%","default"],"text":"#text",
+                    "bindings":[{"binding_name":"#chat_text","binding_name_override":"#text",
+                        "binding_type":"collection","binding_collection_name":"chat_text_grid",
+                        "binding_condition":"once"}]}}]}}]},
+        "page":{"type":"stack_panel","size":[200,"100%c"],"controls":[
+            {"status":{"type":"label","localize":false,"text":"#status","bindings":[{"binding_name":"#status"}]}}],
+            "factory":{"name":"chat_item_factory","max_children_size":50,
+                "control_ids":{"chat_item":"chatui.row"}}}
+    })UI",
+                       chatDocument, factoryError));
+    auto chat = ctx.create_document(chatDocument, "chatui.page");
+    const auto chatItems = [](double age) {
+        std::vector<factory_item> items;
+        for (int i = 0; i < 20; ++i) {
+            factory_item it;
+            it.id = "chat_item";
+            it.collection = "chat_text_grid";
+            it.index = i;
+            it.identity = "message:" + std::to_string(100 - i);
+            it.age = age + i;
+            items.push_back(std::move(it));
+        }
+        return items;
+    };
+    std::vector<collection_row> chatRows;
+    for (int i = 0; i < 20; ++i)
+        chatRows.push_back({"message:" + std::to_string(100 - i), {{"#chat_text", value("hello " + std::to_string(i))}}});
+    chat.set_collection_rows("chat_text_grid", chatRows);
+    chat.set("#status", value("a"));
+    chat.set_factory("chat_item_factory", chatItems(0.0));
+    chat.layout(view);
+    chat.layout(view);
+    const auto settled = chat.last_evaluation().rebuilt;
+    chat.set("#status", value("b"));
+    chat.set_factory("chat_item_factory", chatItems(0.05));
+    chat.layout(view);
+    // Only the status label may rebuild; 20 rows x 3 controls must all be reused.
+    CHECK(chat.last_evaluation().rebuilt <= settled + 2);
+    CHECK(chat.last_evaluation().reused >= 60);
+
     std::cout << "Factory placement and creation-property checks passed\n";
 }
