@@ -43,6 +43,10 @@ void ResetLayout(LNode& n) {
     n.sliderThumb = {};
     n.sliderVertical = false;
     n.sliderProgressRatio.reset();
+    // Hidden labels must expose no old lines. Save them privately until
+    // Place confirms that the label is visible and its dimensions match.
+    if (n.memo->wrap && !n.lines.empty())
+        n.memo->wrap->lines = std::move(n.lines);
     n.lines.clear();
 }
 

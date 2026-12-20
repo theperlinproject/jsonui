@@ -24,7 +24,51 @@ LNode& child(LNode& parent, const char* id, const char* type) {
     parent.kids.push_back(std::move(node));
     return ref;
 }
-bool near(float a, float b) { return std::abs(a-b) < .0001f; }
+bool near(float a, float b) { return std::abs(a-b) < .0001f;
+}
+
+void retained_label_test() {
+    EmptyData data;
+    UiServices services;
+    services.hostWidgetPresentation = true;
+    services.cacheHostReads = true;
+    services.textWidth = [](const std::string& text, float scale, FontKind) {
+        return text.size() * 6.f * scale;
+    };
+    Vars props;
+    services.controlProperties = [&](std::string_view key) -> const Vars* {
+        return key == "hud" ? &props : nullptr;
+    };
+    EvaluationCache cache;
+    Node root;
+    root.name = root.path = "hud";
+    root.type = "panel";
+    auto& child = *root.children.emplace_back(std::make_unique<Node>());
+    child.name = child.path = "caption";
+    child.type = "label";
+    child.props.Set("anchor_from", json::Value("top_right"));
+    child.props.Set("text", json::Value("Long text with line breaks and wrapping"));
+    for (int i = 0; i < 16; ++i) {
+        props["#count"] = json::Value(i);
+        if (i == 10) {
+            child.props.Set("text", json::Value("Another label"));
+            ++services.contentGeneration;
+        }
+        const float width = i % 4 < 2 ? 72.f : 192.f;
+        const auto* actual = EvaluateTree(root, data, services, cache, width, 80);
+        EvaluationCache reference;
+        const auto* fresh = EvaluateTree(root, data, services, reference, width, 80);
+        // Node creation stamps deliberately differ between independent trees.
+        assert(actual && fresh);
+        const auto& a = *actual->kids.at(0);
+        const auto& b = *fresh->kids.at(0);
+        assert(a.ax == b.ax && a.ay == b.ay && a.w == b.w && a.h == b.h);
+        assert(a.lines == b.lines && a.text == b.text && !a.lines.empty());
+        if (i != 0 && i != 10)
+            assert(cache.reusedControls == 1);
+    }
+}
+
 void repeated_siblings_test() {
     EmptyData data;
     UiServices services;
@@ -354,6 +398,7 @@ void layout_tests() {
 }
 }
 int main() {
+    retained_label_test();
     repeated_siblings_test();
     retained_layout_test();
     retained_scroll_test();

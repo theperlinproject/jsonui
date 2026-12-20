@@ -288,8 +288,26 @@ void Evaluator::Measure(LNode& n, float pw, float ph, float fillW, float fillH, 
 void Evaluator::Place(LNode& n, float ax, float ay) {
     n.ax = ax;
     n.ay = ay;
-    if (n.IsLabel())
-        WrapFinal(n);
+    const bool retained = services.hostWidgetPresentation && !services.hostWidgetAnimationState;
+    if (n.IsLabel()) {
+        auto* memo = retained && !services.fonts ? n.memo.get() : nullptr;
+        if (memo && memo->wrap && memo->wrap->w == n.w && memo->wrap->h == n.h &&
+            !memo->wrap->lines.empty()) {
+            n.lines = std::move(memo->wrap->lines);
+            memo->wrap->lines.clear();
+        } else {
+            WrapFinal(n);
+            if (memo) {
+                if (!memo->wrap && !n.lines.empty())
+                    memo->wrap = std::make_unique<NodeMemo::LabelWrap>();
+                if (memo->wrap) {
+                    memo->wrap->lines.clear();
+                    memo->wrap->w = n.w;
+                    memo->wrap->h = n.h;
+                }
+            }
+        }
+    }
     if (n.type == "stack_panel") {
         const bool vertical = StackVertical(n);
         if (n.Bool("use_priority", false)) {
@@ -356,12 +374,23 @@ void Evaluator::Place(LNode& n, float ax, float ay) {
         for (auto& k : n.kids) {
             if (!k->visible)
                 continue;
-            float ox = 0, oy = 0;
-            Offset(*k, n.w, n.h, ox, oy);
-            float cx = 0, cy = 0;
-            AnchorPosition(*k, n.w, n.h, cx, cy);
-            k->x = cx + ox;
-            k->y = cy + oy;
+            // Anchors and dimension expressions belong to the retained node.
+            // Absolute origin still follows the parent every time it moves.
+            auto* pos = retained && k->memo && !k->anchoredOffset ? &k->memo->placement : nullptr;
+            if (pos && *pos && (*pos)->pw == n.w && (*pos)->ph == n.h && (*pos)->w == k->w &&
+                (*pos)->h == k->h) {
+                k->x = (*pos)->x;
+                k->y = (*pos)->y;
+            } else {
+                float ox = 0, oy = 0;
+                Offset(*k, n.w, n.h, ox, oy);
+                float cx = 0, cy = 0;
+                AnchorPosition(*k, n.w, n.h, cx, cy);
+                k->x = cx + ox;
+                k->y = cy + oy;
+                if (pos)
+                    *pos = NodeMemo::Placement{n.w, n.h, k->w, k->h, k->x, k->y};
+            }
             Place(*k, ax + k->x, ay + k->y);
         }
     }

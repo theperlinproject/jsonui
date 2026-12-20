@@ -334,6 +334,21 @@ struct NodeMemo {
     int ownLayer = 0;
     bool propagateAlpha = false;
     bool adopted = false; // reused into the current tree
+
+    // Only host-owned presentation can reuse placement. Built-in widget
+    // projection can edit a child label after the dependency check.
+    struct LabelWrap {
+        float w, h;
+        std::vector<std::string> lines;
+    };
+
+    std::unique_ptr<LabelWrap> wrap;
+
+    struct Placement {
+        float pw, ph, w, h, x, y;
+    };
+
+    std::optional<Placement> placement;
     bool stale = false;   // set while validating against a new frame
     std::uint32_t buildRank = 0, nextRank = 0;
     std::size_t keyHash = 0; // fast_string_hash of the instance key
