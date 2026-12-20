@@ -25,6 +25,33 @@ LNode& child(LNode& parent, const char* id, const char* type) {
     return ref;
 }
 bool near(float a, float b) { return std::abs(a-b) < .0001f; }
+void repeated_siblings_test() {
+    EmptyData data;
+    UiServices services;
+    Vars props;
+    services.controlProperties = [&](std::string_view key) -> const Vars* {
+        return key == "hud" ? &props : nullptr;
+    };
+    EvaluationCache cache;
+    Node root;
+    root.name = root.path = "hud";
+    root.type = "panel";
+    for (int i = 0; i < 12; ++i) {
+        auto& node = *root.children.emplace_back(std::make_unique<Node>());
+        node.name = node.path = "repeated";
+        node.type = "panel";
+    }
+    for (int frame = 0; frame < 16; ++frame) {
+        props["#count"] = json::Value(frame);
+        const auto* tree = EvaluateTree(root, data, services, cache, 640, 360);
+        assert(tree && tree->kids.size() == root.children.size());
+        for (size_t i = 0; i < tree->kids.size(); ++i)
+            assert(tree->kids[i]->src == root.children[i].get());
+        if (frame)
+            assert(cache.reusedControls == 12 && cache.rebuiltControls == 1);
+    }
+}
+
 void retained_layout_test() {
     EmptyData data;
     UiServices services;
@@ -327,6 +354,7 @@ void layout_tests() {
 }
 }
 int main() {
+    repeated_siblings_test();
     retained_layout_test();
     retained_scroll_test();
     hover_tests();

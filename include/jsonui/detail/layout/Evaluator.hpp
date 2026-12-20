@@ -151,7 +151,18 @@ class Evaluator {
 
     // Several controls can share an instance key (siblings repeated from the same path); they are
     // told apart by their source node and taken in build order.
-    std::unordered_map<std::string_view, std::vector<PreviousNode>, detail::fast_string_hash> previous;
+    // Most paths have one candidate. Allocate extra storage only for duplicate siblings.
+    struct Candidates {
+        PreviousNode first{};
+        std::vector<PreviousNode> more;
+        void add(PreviousNode entry) {
+            if (!first.node)
+                first = entry;
+            else
+                more.push_back(entry);
+        }
+    };
+    std::unordered_map<std::string_view, Candidates, detail::fast_string_hash> previous;
     std::unique_ptr<LNode>* previousRoot = nullptr;
     std::unique_ptr<LNode> TryReuse(const std::string& key, const Node& node, const Vars* factoryVars,
                                     int parentLayer, float inheritedAlpha, bool parentEnabled,

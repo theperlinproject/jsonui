@@ -321,7 +321,7 @@ void Evaluator::PrepareReuse(std::unique_ptr<LNode>& root) {
     // children of stale controls. Everything under a reusable control moves along with it.
     const auto index = [&](const auto& self, LNode& n, LNode* parent, std::size_t at) -> void {
         if (!n.memo->stale) {
-            previous[n.instanceKey].push_back(PreviousNode{&n, parent, at});
+            previous[n.instanceKey].add(PreviousNode{&n, parent, at});
             return;
         }
         for (std::size_t i = 0; i < n.kids.size(); ++i)
@@ -339,12 +339,18 @@ std::unique_ptr<LNode> Evaluator::TryReuse(const std::string& key, const Node& n
     const auto found = previous.find(key);
     if (found == previous.end())
         return nullptr;
-    const auto entry = std::ranges::find_if(found->second, [&](const PreviousNode& p) {
+    const auto matches = [&](const PreviousNode& p) {
         return p.node->memo->node == &node && !p.node->memo->adopted;
-    });
-    if (entry == found->second.end())
-        return nullptr;
-    auto [candidate, parent, index] = *entry;
+    };
+    auto entry = found->second.first;
+    if (!matches(entry)) {
+        const auto& more = found->second.more;
+        const auto next = std::ranges::find_if(more, matches);
+        if (next == more.end())
+            return nullptr;
+        entry = *next;
+    }
+    auto [candidate, parent, index] = entry;
     // When this control is rebuilt, its children can still be reused: make them findable.
     static const bool debugReuse = std::getenv("JSONUI_DEBUG_REUSE") != nullptr;
     const char* why = "";
@@ -355,7 +361,7 @@ std::unique_ptr<LNode> Evaluator::TryReuse(const std::string& key, const Node& n
             if (auto* kid = candidate->kids[i].get();
                 kid && kid->memo && !kid->memo->stale && kid->memo->escape == 0 &&
                 !(structuralChange && kid->memo->treeLookup))
-                previous[kid->instanceKey].push_back(PreviousNode{kid, candidate, i});
+                previous[kid->instanceKey].add(PreviousNode{kid, candidate, i});
         return nullptr;
     };
     const auto& memo = *candidate->memo;

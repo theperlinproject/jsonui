@@ -341,7 +341,10 @@ bool UiLibrary::Scan() {
                  end;
                  !ec && it != end; it.increment(ec)) {
                 if (it->is_regular_file(ec) && it->path().extension() == ".json") {
-                    const auto rel = fs::relative(it->path(), root, ec).generic_string();
+                    // The iterator already yields descendants of root. Only links need
+                    // canonical relative resolution. The read still checks containment.
+                    const auto rel = (it->is_symlink(ec) ? fs::relative(it->path(), root, ec)
+                                                         : it->path().lexically_relative(root)).generic_string();
                     if (!ec)
                         found.push_back(rel);
                 }
@@ -412,11 +415,11 @@ bool UiLibrary::Scan() {
         };
         const auto defs = ui / "_ui_defs.json";
         const auto global = ui / "_global_variables.json";
-        const auto read = [&](const std::string& relative, std::string& out) {
+        const auto read = [&](const std::string& relative, std::string& out, bool checked = false) {
             const auto path = root / relative;
             std::error_code fileError;
             if (fs::is_regular_file(path, fileError))
-                return withinPack(path) && file::Read(path, out);
+                return (checked || withinPack(path)) && file::Read(path, out);
             const auto member = members.find(relative);
             return member != members.end() && archives[member->second.archive].Read(member->second.entry, out);
         };
@@ -428,9 +431,15 @@ bool UiLibrary::Scan() {
                     archivedGlobals[r] = std::move(text);
             }
         }
+        // Share the watch timestamp with the parsed document. Re-statting after
+        // parsing could also give the document a different snapshot from Changed().
+        std::unordered_map<std::string_view, uint64_t> looseStamps;
+        looseStamps.reserve(loose.size());
         for (const auto& rel : loose) {
             const auto path = (root / rel).string();
-            stamps.emplace_back(path, Stamp(path));
+            const auto stamp = Stamp(path);
+            stamps.emplace_back(path, stamp);
+            looseStamps.emplace(rel, stamp);
         }
         std::vector<std::string> order;
         std::unordered_set<std::string> ordered;
@@ -492,11 +501,13 @@ bool UiLibrary::Scan() {
                 continue;
             }
             const auto name = path.string();
-            if (!std::binary_search(found.begin(), found.end(), *actual))
-                stamps.emplace_back(name, Stamp(name));
+            const auto cached = looseStamps.find(*actual);
+            const auto stamp = cached != looseStamps.end() ? cached->second : Stamp(name);
+            if (cached == looseStamps.end() && !std::binary_search(found.begin(), found.end(), *actual))
+                stamps.emplace_back(name, stamp);
             json::Value doc;
             std::string text, error;
-            if (!read(*actual, text) || !json::Value::Parse(text, doc, error) || !doc.IsObject()) {
+            if (!read(*actual, text, true) || !json::Value::Parse(text, doc, error) || !doc.IsObject()) {
                 problems.push_back(name + ": invalid UI document " + error);
                 continue;
             }
@@ -525,7 +536,7 @@ bool UiLibrary::Scan() {
                 fileNamespaces[*actual] = ns;
             }
             documents.push_back(std::move(doc));
-            files.push_back({rel, name, r, Stamp(name), ns, &documents.back()});
+            files.push_back({rel, name, r, stamp, ns, &documents.back()});
         }
     }
     if (packRoots) {
