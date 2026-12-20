@@ -632,7 +632,16 @@ void Evaluator::ApplyBindings(LNode& n, const std::vector<Collection>& collectio
                     continue;
                 const auto* source = FindViewSource(n, b, vars);
                 if (!source) {
-                    missing(target->StringOrEmpty());
+                    const auto& name = target->StringOrEmpty();
+                    missing(name);
+                    // With no source control the target keeps its empty default, so expressions
+                    // reading it (a search filter on a form without a search box) still evaluate.
+                    const auto* defaults = n.src->props.Find("property_bag");
+                    if (name.starts_with('#') && name != "#visible" && !n.bag.Find(name) &&
+                        !(defaults && defaults->Find(name))) {
+                        n.bag.Set(name, json::Value(std::string()));
+                        n.defaultKeys.push_back(name);
+                    }
                     continue;
                 }
                 json::Value result;

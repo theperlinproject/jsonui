@@ -166,5 +166,34 @@ int main() {
     timetable.set_collection_rows("arrivals", {{"second", {{"#delay", value(11)}}}});
     CHECK(number(find(timetable.layout(view), "row"), "#capture") == 11);
 
+    // A search filter read from a control the screen does not have stays empty, so rows that
+    // compare against it remain visible; once the search box exists, it filters them.
+    value filterDocument;
+    CHECK(value::Parse(R"JSON({
+        "namespace":"catalogue",
+        "row":{"type":"panel","size":[10,10],"bindings":[
+            {"binding_name":"#row_text"},
+            {"binding_type":"view","source_control_name":"display_text","source_property_name":"#item_name",
+                "target_property_name":"#filter"},
+            {"binding_type":"view",
+                "source_property_name":"(not((#row_text - #filter) = #row_text) or (#filter = ''))",
+                "target_property_name":"#visible"}
+        ]},
+        "plain":{"type":"screen","controls":[{"entry@catalogue.row":{}}]},
+        "searchable":{"type":"screen","controls":[
+            {"display_text":{"type":"panel","property_bag":{"#item_name":"Wings"}}},
+            {"entry@catalogue.row":{}}
+        ]}
+    })JSON",
+                       filterDocument, gridError));
+    auto plain = ctx.create_document(filterDocument, "catalogue.plain");
+    plain.set("#row_text", value(std::string("Tag")));
+    CHECK(paths(plain.layout(view), "entry").size() == 1);
+    auto searchable = ctx.create_document(filterDocument, "catalogue.searchable");
+    searchable.set("#row_text", value(std::string("Tag")));
+    CHECK(paths(searchable.layout(view), "entry").empty());
+    searchable.set("#row_text", value(std::string("Wings")));
+    CHECK(paths(searchable.layout(view), "entry").size() == 1);
+
     std::cout << "Binding scope and condition checks passed\n";
 }
