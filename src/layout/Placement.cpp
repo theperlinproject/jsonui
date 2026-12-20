@@ -5,6 +5,7 @@
 #include "jsonui/detail/layout/Evaluator.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cctype>
 #include <cmath>
@@ -13,6 +14,7 @@
 #include <initializer_list>
 #include <limits>
 #include <optional>
+#include <string_view>
 #include <unordered_map>
 
 namespace jsonui::engine::layout {
@@ -122,6 +124,7 @@ void Evaluator::Measure(LNode& n, float pw, float ph, float fillW, float fillH, 
     if (fitted)
         FitGridChildren(n, fit->second, w, h);
     std::vector<LNode*> live;
+    live.reserve(n.kids.size());
     for (auto& k : n.kids)
         if (k->visible)
             live.push_back(k.get());
@@ -148,20 +151,27 @@ void Evaluator::Measure(LNode& n, float pw, float ph, float fillW, float fillH, 
         maxH = sumH;
     } else {
 
-        std::vector<std::string> resting;
+        const auto control = [&](const char* key) -> std::string_view {
+            const auto* v = n.p.Find(key);
+            return v && v->IsString() ? std::string_view(v->StringOrEmpty()) : std::string_view{};
+        };
+        std::array<std::string_view, 7> resting;
+        size_t count = 0;
         if (n.type == "button" || n.type == "edit_box") {
+            const auto normal = control("default_control");
             for (const char* key : {"hover_control", "pressed_control", "locked_control"})
-                if (const std::string name = n.Str(key); !name.empty() && name != n.Str("default_control"))
-                    resting.push_back(name);
+                if (const auto name = control(key); !name.empty() && name != normal)
+                    resting[count++] = name;
         } else if (n.type == "toggle" || n.type == "dropdown") {
+            const auto normal = control("unchecked_control");
             for (const char* key : {"checked_control", "checked_hover_control", "unchecked_hover_control",
                                     "checked_locked_control", "unchecked_locked_control",
                                     "checked_locked_hover_control", "unchecked_locked_hover_control"})
-                if (const std::string name = n.Str(key); !name.empty() && name != n.Str("unchecked_control"))
-                    resting.push_back(name);
+                if (const auto name = control(key); !name.empty() && name != normal)
+                    resting[count++] = name;
         }
         for (LNode* k : live) {
-            if (std::ranges::find(resting, k->id) != resting.end())
+            if (std::find(resting.begin(), resting.begin() + count, k->id) != resting.begin() + count)
                 continue;
             maxW = std::max(maxW, k->w);
             maxH = std::max(maxH, k->h);
@@ -321,18 +331,24 @@ void Evaluator::Place(LNode& n, float ax, float ay) {
                     if (k->visible && k->Str("priority_rule") == "show_when_controls_are_hidden")
                         k->visible = false;
             } else if (available > 0) {
-                std::vector<LNode*> ordered;
+                struct RankedChild {
+                    LNode* node;
+                    double priority;
+                };
+
+                std::vector<RankedChild> ordered;
                 ordered.reserve(n.kids.size());
                 for (auto& k : n.kids)
                     if (k->visible)
-                        ordered.push_back(k.get());
-                std::stable_sort(ordered.begin(), ordered.end(), [](const LNode* a, const LNode* b) {
-                    return a->Num("priority", 0) < b->Num("priority", 0);
-                });
+                        ordered.push_back({k.get(), k->Num("priority", 0)});
+                std::stable_sort(ordered.begin(), ordered.end(),
+                                 [](const RankedChild& a, const RankedChild& b) {
+                                     return a.priority < b.priority;
+                                 });
                 float remaining = available;
-                for (LNode* k : ordered) {
+                for (const auto& [k, priority] : ordered) {
                     const float extent = vertical ? k->h : k->w;
-                    if (k->Num("priority", 0) <= 0 || extent <= remaining)
+                    if (priority <= 0 || extent <= remaining)
                         remaining -= extent;
                     else
                         k->visible = false;

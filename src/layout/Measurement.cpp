@@ -298,20 +298,27 @@ void Evaluator::MeasureChildren(LNode& n, std::vector<LNode*>& live, float w, fl
             Measure(*child, share, h, share, kUnknown, kUnknown, kUnknown);
         return;
     }
-    std::vector<LNode*> fixed, fills;
-    fixed.reserve(live.size());
-    for (LNode* k : live) {
+    // Most parents have no fill children. Only split the list at the first fill.
+    std::vector<LNode*> nonFill, fills;
+    for (auto it = live.begin(); it != live.end(); ++it) {
+        LNode* k = *it;
         if (isStack) {
             Dim kw, kh;
             SizeSpecs(*k, kw, kh);
             if (UsesKind(vertical ? kh : kw, Term::Fill)) {
+                if (fills.empty()) {
+                    nonFill.reserve(live.size());
+                    nonFill.insert(nonFill.end(), live.begin(), it);
+                }
                 fills.push_back(k);
                 continue;
             }
         }
         Measure(*k, w, h, kUnknown, kUnknown, kUnknown, kUnknown);
-        fixed.push_back(k);
+        if (!fills.empty())
+            nonFill.push_back(k);
     }
+    const auto& fixed = fills.empty() ? live : nonFill;
     float maxW = 0, maxH = 0;
     bool anySibling = false;
     for (LNode* k : fixed) {

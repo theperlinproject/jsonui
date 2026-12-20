@@ -23,36 +23,50 @@
 
 namespace jsonui::engine::layout {
 namespace {
-std::string EscapeKey(std::string_view value) {
-    if (value.find_first_of("%|:\n") == std::string_view::npos)
-        return std::string(value);
-    std::string result;
-    result.reserve(value.size());
-    for (char c : value) {
-        switch (c) {
+std::vector<Collection> ExtendRows(const std::vector<Collection>& collections, Collection row) {
+    std::vector<Collection> rows;
+    rows.reserve(collections.size() + 1);
+    rows.insert(rows.end(), collections.begin(), collections.end());
+    rows.push_back(std::move(row));
+    return rows;
+}
+
+void AppendEscaped(std::string& result, std::string_view value) {
+    size_t start = 0;
+    for (size_t i = 0; i < value.size(); ++i) {
+        const char* escape;
+        switch (value[i]) {
         case '%':
-            result += "%25";
+            escape = "%25";
             break;
         case '|':
-            result += "%7C";
+            escape = "%7C";
             break;
         case ':':
-            result += "%3A";
+            escape = "%3A";
             break;
         case '\n':
-            result += "%0A";
+            escape = "%0A";
             break;
         default:
-            result += c;
-            break;
+            continue;
         }
+        result.append(value.substr(start, i - start));
+        result.append(escape, 3);
+        start = i + 1;
     }
-    return result;
+    result.append(value.substr(start));
 }
 
 std::string GeneratedKey(std::string_view scope, std::string_view kind, std::string_view name,
                          std::string_view identity) {
-    return std::string(scope) + "|" + std::string(kind) + ":" + EscapeKey(name) + ":" + EscapeKey(identity);
+    std::string key;
+    key.reserve(scope.size() + kind.size() + name.size() + identity.size() + 3);
+    key.append(scope).append("|").append(kind).append(":");
+    AppendEscaped(key, name);
+    key += ':';
+    AppendEscaped(key, identity);
+    return key;
 }
 }
 
@@ -210,9 +224,10 @@ std::unique_ptr<LNode> Evaluator::InstantiateGridItem(LNode& grid, const std::ve
                                                       const Vars* vars, bool parentVisible,
                                                       std::string_view generatedScope, int index) {
     const auto collection = grid.Str("collection_name");
-    auto inner = collections;
+    std::vector<Collection> extended;
     if (!collection.empty())
-        inner.push_back(Row(collection, index));
+        extended = ExtendRows(collections, Row(collection, index));
+    const auto& inner = extended.empty() ? collections : extended;
     const auto scope = collection.empty()
                            ? GeneratedKey(generatedScope, "grid", grid.id, std::to_string(index))
                            : std::string(generatedScope);
@@ -568,13 +583,13 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
     n->instanceKey += generatedScope;
     for (const auto& c : collections) {
         n->instanceKey += '|';
-        n->instanceKey += EscapeKey(c.name);
+        AppendEscaped(n->instanceKey, c.name);
         n->instanceKey += ':';
         if (c.identity.empty())
             n->instanceKey += std::to_string(c.index);
         else {
             n->instanceKey += "id:";
-            n->instanceKey += EscapeKey(c.identity);
+            AppendEscaped(n->instanceKey, c.identity);
         }
         if (c.age > 0) {
             n->initialAnimationAge = c.age;
@@ -886,10 +901,9 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
         size_t col = 0, row = 0;
         if (!GridCell(*n, cell, index, cols, rows, col, row))
             return std::unique_ptr<LNode>{};
-        auto inner = collections;
         const auto slot = n->Str("grid_fill_direction") == "vertical" ? col * static_cast<size_t>(rows) + row
                                                                       : row * static_cast<size_t>(cols) + col;
-        inner.push_back(Row(gridCollection, static_cast<int>(slot)));
+        const auto inner = ExtendRows(collections, Row(gridCollection, static_cast<int>(slot)));
         return Instantiate(child, inner, vars, n->layer, n->descendantAlpha, n->enabled,
                            parentVisible && n->visible, nullptr, false, generatedScope);
     };
@@ -1105,15 +1119,17 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
             const int total = static_cast<int>(std::clamp(count->NumberOr(), 0.0, static_cast<double>(limit)));
             expanded = true;
             for (int i = 0; i < total; i++) {
-                std::vector<Collection> inner = collections;
-                if (!inner.empty() && inner.back().name == c && inner.back().index < 0)
+                std::vector<Collection> inner;
+                if (!collections.empty() && collections.back().name == c && collections.back().index < 0) {
+                    inner = collections;
                     inner.back() = Row(c, i);
-                else if (!c.empty())
-                    inner.push_back(Row(c, i));
+                } else if (!c.empty())
+                    inner = ExtendRows(collections, Row(c, i));
                 const auto scope = c.empty()
                                        ? GeneratedKey(generatedScope, "factory", name, std::to_string(i))
                                        : std::string(generatedScope);
-                if (!addFactoryChild(node.factoryControls.front(), inner, nullptr, scope))
+                if (!addFactoryChild(node.factoryControls.front(), inner.empty() ? collections : inner,
+                                     nullptr, scope))
                     break;
             }
         }
@@ -1126,9 +1142,10 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
                 if (id.IsString())
                     for (const auto& entry : node.factoryControls)
                         if (cloneByName || entry.first == id.StringOrEmpty()) {
-                            std::vector<Collection> inner = collections;
+                            std::vector<Collection> extended;
                             if (const std::string c = n->Str("collection_name"); !c.empty())
-                                inner.push_back(Row(c, index));
+                                extended = ExtendRows(collections, Row(c, index));
+                            const auto& inner = extended.empty() ? collections : extended;
                             const auto identity = inner.empty() || inner.back().identity.empty()
                                                       ? std::to_string(index)
                                                       : "id:" + inner.back().identity;
@@ -1149,7 +1166,7 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
                     break;
                 for (const auto& entry : node.factoryControls)
                     if (cloneByName || entry.first == item.id) {
-                        std::vector<Collection> inner = collections;
+                        std::vector<Collection> inner;
                         std::string rowIdentity = item.identity;
                         if (!item.collection.empty()) {
                             auto row = Row(item.collection, item.index);
@@ -1157,7 +1174,7 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
                                 row.identity = item.identity;
                             rowIdentity = row.identity;
                             row.age = item.age;
-                            inner.push_back(std::move(row));
+                            inner = ExtendRows(collections, std::move(row));
                         }
 
                         const auto logical = !rowIdentity.empty() ? "id:" + rowIdentity
@@ -1165,12 +1182,17 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
                                                  ? "row:" + item.collection + ":" + std::to_string(item.index)
                                                  : "ordinal:" + std::to_string(position);
                         auto scope = GeneratedKey(generatedScope, "factory", name, item.id);
-                        const auto duplicate = occurrences[scope + "|" + EscapeKey(logical)]++;
+                        std::string occurrenceKey;
+                        occurrenceKey.reserve(scope.size() + 1 + logical.size());
+                        occurrenceKey.append(scope).append("|");
+                        AppendEscaped(occurrenceKey, logical);
+                        const auto duplicate = occurrences[std::move(occurrenceKey)]++;
                         scope = GeneratedKey(scope, "instance", logical, std::to_string(duplicate));
                         const char* runtimeName = name == "chat_item_factory" ? "chat_grid_item" : nullptr;
                         if (!item.name.empty())
                             runtimeName = item.name.c_str();
-                        addFactoryChild(entry, inner, &item, scope, runtimeName);
+                        addFactoryChild(entry, inner.empty() ? collections : inner, &item, scope,
+                                        runtimeName);
                         break;
                     }
             }

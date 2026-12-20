@@ -271,6 +271,25 @@ Value occurrences(std::string_view text, std::string_view needle, bool remove) {
         return Value::Integer(1);
     if (needle.empty() || needle.size() > text.size())
         return remove ? Value(std::string(text)) : Value::Integer(0);
+    // Short formatting tokens need no prefix table. Keep linear KMP for long patterns.
+    if (needle.size() <= 8) {
+        std::int64_t count = 0;
+        std::string rest;
+        size_t start = 0;
+        for (;;) {
+            const size_t match = text.find(needle, start);
+            if (match == std::string_view::npos)
+                break;
+            if (remove)
+                rest.append(text.substr(start, match - start));
+            start = match + needle.size();
+            ++count;
+        }
+        if (!remove)
+            return Value::Integer(count);
+        rest.append(text.substr(start));
+        return Value(std::move(rest));
+    }
     std::vector<size_t> prefix(needle.size());
     for (size_t i = 1, matched = 0; i < needle.size(); ++i) {
         while (matched && needle[i] != needle[matched])
@@ -508,7 +527,19 @@ struct Interpreter {
     }
 
     static bool Run(const Program& program, const ExprEnv& env, Value& out) {
+        // A binding callback can evaluate another expression. Lend only the empty
+        // buffer and keep each active evaluation's operands on its own stack.
+        static thread_local std::vector<Operand> spare;
         std::vector<Operand> stack;
+        stack.swap(spare);
+        struct Recycle {
+            std::vector<Operand>& active;
+            ~Recycle() {
+                active.clear();
+                if (active.capacity() > spare.capacity())
+                    active.swap(spare);
+            }
+        } recycle{stack};
         stack.reserve(16);
         size_t copied = 0;
         for (const auto& instruction : program) {
