@@ -217,6 +217,87 @@ void retained_grid_test() {
     assert(evaluate(240) && !cache.keptLayout);
 }
 
+void partial_reuse_test(bool animated) {
+    struct Data final : UiData {
+        std::string counter, caption = "First";
+        bool shown = true;
+
+        bool Global(const std::string& name, json::Value& out) const override {
+            if (name == "#shown")
+                out = json::Value(shown);
+            else if (name == "#counter" || name == "#caption")
+                out = json::Value(name == "#counter" ? counter : caption);
+            else
+                return false;
+            return true;
+        }
+    } data;
+
+    Node root;
+    root.name = root.path = "root";
+    root.type = "panel";
+    const auto add = [](Node& parent, std::string name, const char* type) -> Node& {
+        auto& node = *parent.children.emplace_back(std::make_unique<Node>());
+        node.name = node.path = std::move(name);
+        node.type = type;
+        return node;
+    };
+    const auto bind = [](Node& node, const char* source, const char* target) {
+        auto& binding = node.bindings.emplace_back(json::Value::MakeObject());
+        binding.Set("binding_name", json::Value(source));
+        binding.Set("binding_name_override", json::Value(target));
+    };
+    auto& counter = add(root, "counter", "label");
+    counter.props.Set("text", json::Value("#text"));
+    bind(counter, "#counter", "#text");
+    auto& panel = add(root, "panel", "panel");
+    bind(panel, "#shown", "#visible");
+    for (int i = 0; i < 80; ++i) {
+        auto& label = add(panel, "label_" + std::to_string(i), "label");
+        label.props.Set("text", json::Value("#text"));
+        bind(label, "#caption", "#text");
+    }
+
+    AnimHost anim;
+    UiServices services;
+    services.anim = animated ? &anim : nullptr;
+    services.cacheHostReads = true;
+    services.hostWidgetPresentation = true;
+    services.textWidth = [](const std::string& s, float scale, FontKind) {
+        return s.size() * 6.f * scale;
+    };
+    EvaluationCache cache;
+    for (int frame = 0; frame < 20; ++frame) {
+        data.counter = std::to_string(frame);
+        data.shown = frame < 6 || frame >= 11;
+        if (frame == 4 || frame == 9 || frame == 15)
+            data.caption += "!";
+        const float width = frame % 2 == 0 ? 320.f : 420.f;
+        ++anim.now;
+        const auto* tree = EvaluateTree(root, data, services, cache, width, 180.f);
+        assert(tree && !cache.keptLayout && tree->kids[0]->text == data.counter);
+        const auto& group = *tree->kids[1];
+        assert(group.visible == data.shown && group.kids.size() == 80);
+        if (frame == 2)
+            assert(group.memo->subtree);
+        if (animated)
+            assert(anim.liveInstances.size() == 83);
+        UiServices fresh = services;
+        AnimHost reference;
+        reference.now = anim.now;
+        fresh.anim = animated ? &reference : nullptr;
+        const auto full = EvaluateTree(root, data, fresh, width, 180.f);
+        for (std::size_t i = 0; i < group.kids.size(); ++i) {
+            const auto& expected = *full->kids[1]->kids[i];
+            const auto& actual = *group.kids[i];
+            assert(actual.text == expected.text && actual.lines == expected.lines);
+            assert(actual.ax == expected.ax && actual.ay == expected.ay);
+            assert(actual.visible == expected.visible && actual.paint == expected.paint);
+            assert(actual.w == expected.w && actual.h == expected.h);
+        }
+    }
+}
+
 void retained_scroll_test() {
     EmptyData data;
     UiServices services;
@@ -469,6 +550,8 @@ int main() {
     repeated_siblings_test();
     retained_layout_test();
     retained_grid_test();
+    partial_reuse_test(false);
+    partial_reuse_test(true);
     retained_scroll_test();
     hover_tests();
     native_backup_font_test();

@@ -71,26 +71,106 @@ struct SameRead {
     }
 };
 
+using ReadSet = std::unordered_set<const EvalRead*, ReadHash, SameRead>;
+
+void AppendReads(const NodeMemo& memo, ReadSet& seen, std::vector<const EvalRead*>& reads) {
+    for (const auto& read : memo.reads) {
+        if (read.kind == EvalRead::Kind::Global || read.kind == EvalRead::Kind::CollectionValue) {
+            const auto [it, inserted] = seen.insert(&read);
+            if (!inserted && (*it)->found == read.found && (!read.found || (*it)->value == read.value))
+                continue;
+        }
+        reads.push_back(&read);
+    }
+}
+
+bool HasExternalDimensions(const LNode& grid) {
+    const auto* binding = grid.Get("grid_dimension_binding");
+    return binding && binding->IsString() && !grid.bag.Find(binding->StringOrEmpty());
+}
+
+template <class Visit> void VisitChildren(LNode& n, bool ordered, Visit&& visit) {
+    // Children were built in binding order, usually the same as their order in the tree.
+    const auto rank = [](const auto& k) {
+        return k->memo->buildRank;
+    };
+    if (!ordered || std::ranges::is_sorted(n.kids, {}, rank)) {
+        for (auto& kid : n.kids)
+            visit(*kid);
+    } else {
+        std::vector<LNode*> kids;
+        kids.reserve(n.kids.size());
+        for (auto& kid : n.kids)
+            kids.push_back(kid.get());
+        std::ranges::sort(kids, {}, rank);
+        for (LNode* kid : kids)
+            visit(*kid);
+    }
+}
+
+std::unique_ptr<SubtreeIndex> IndexSubtree(LNode& root, std::size_t count, bool animated) {
+    auto index = std::make_unique<SubtreeIndex>();
+    index->controls = count;
+    ReadSet seen;
+    const auto visit = [&](const auto& self, LNode& node, bool visible) -> bool {
+        // These controls require per-frame bookkeeping in PrepareReuse.
+        if (node.type == "scroll_view" || node.type == "tooltip_trigger" || node.type == "slider" ||
+            node.type == "grid_page_indicator" || node.scrollContent || node.scrollViewport ||
+            node.scrollMax > 0)
+            return false;
+        if (node.type == "grid") {
+            if (HasExternalDimensions(node))
+                return false;
+            index->hasGrid = true;
+        }
+        // Ordinary placement can hide a visible child, but cannot expose one
+        // hidden at instantiation. The latter stays in its reset state.
+        visible = visible && node.memo->visible;
+        if (visible)
+            index->placed.push_back(&node);
+        if (!node.id.empty())
+            index->ids[detail::fast_string_hash{}(node.id) % index->ids.size()] = true;
+        for (auto& kid : node.kids) {
+            // Keep at most one index along any path through the tree.
+            kid->memo->subtree.reset();
+            if (!self(self, *kid, visible))
+                return false;
+        }
+        AppendReads(*node.memo, seen, index->reads);
+        return true;
+    };
+    if (!visit(visit, root, true))
+        return nullptr;
+    if (animated) {
+        // Duplicate keys retain the first owner in binding order, which can
+        // differ from the document order used to validate dependencies.
+        index->instances.reserve(count);
+        const auto collect = [&](const auto& self, LNode& n) -> void {
+            index->instances.emplace_back(n.instanceKey, n.memo->keyHash);
+            if (n.memo->animationReads || !n.memo->bindingRecs.empty())
+                index->tracked.push_back(&n);
+            VisitChildren(n, true, [&](LNode& child) {
+                self(self, child);
+            });
+        };
+        collect(collect, root);
+    }
+    return index;
+}
+
 std::unique_ptr<RetainedLayout> IndexLayout(LNode& root, std::size_t count, const AnimHost* host) {
     auto index = std::make_unique<RetainedLayout>();
     index->controls = count;
     if (host)
         index->instances.assign(host->liveInstances.begin(), host->liveInstances.end());
-    std::unordered_set<const EvalRead*, ReadHash, SameRead> seen;
+    ReadSet seen;
     const auto visit = [&](const auto& self, LNode& n) -> void {
         const auto& memo = *n.memo;
         if (host && (memo.animationReads || !memo.bindingRecs.empty()))
             index->tracked.push_back(&n);
         for (auto& kid : n.kids)
             self(self, *kid);
-        for (const auto& read : memo.reads) {
-            if (read.kind == EvalRead::Kind::Global || read.kind == EvalRead::Kind::CollectionValue) {
-                const auto [it, inserted] = seen.insert(&read);
-                if (!inserted && (*it)->found == read.found && (!read.found || (*it)->value == read.value))
-                    continue;
-            }
-            index->reads.push_back(&read);
-        }
+        AppendReads(memo, seen, index->reads);
     };
     visit(visit, root);
     return index;
@@ -304,10 +384,22 @@ void Evaluator::PrepareReuse(std::unique_ptr<LNode>& root) {
         previousInstances.clear();
         services.anim->liveInstances.swap(previousInstances);
     }
+    const bool indexable = root->memo->simplePlacement && CanIndex(services);
     bool hasGrid = false;
     // Post-order: a control is stale when any of its own reads changed or any child is stale.
     const auto visit = [&](const auto& self, LNode& n) -> bool {
         auto& memo = *n.memo;
+        if (memo.subtree) {
+            if (indexable && std::ranges::all_of(memo.subtree->reads, [&](const EvalRead* read) {
+                    return Requery(*read);
+                })) {
+                hasGrid |= memo.subtree->hasGrid;
+                memo.adopted = false;
+                memo.stale = false;
+                return false;
+            }
+            memo.subtree.reset();
+        }
         NoteType(n.type);
         // Grid fitting and dynamic widget motion still require full placement. Collect
         // scroll roles during dependency validation, without a second tree search.
@@ -318,9 +410,8 @@ void Evaluator::PrepareReuse(std::unique_ptr<LNode>& root) {
                 hasGrid = true;
                 // Fitted grids are already volatile. A string dimension not resolved by the
                 // property bag can read the host during placement, outside memo recording.
-                const auto* binding = n.Get("grid_dimension_binding");
                 if (!services.hostWidgetPresentation || services.hostWidgetAnimationState ||
-                    (binding && binding->IsString() && !n.bag.Find(binding->StringOrEmpty())))
+                    HasExternalDimensions(n))
                     mayKeepLayout = false;
             }
             if (n.type == "scroll_view") {
@@ -379,6 +470,7 @@ void Evaluator::PrepareReuse(std::unique_ptr<LNode>& root) {
     const auto escapes = [&](const auto& self, LNode& n, bool parentStale) -> void {
         auto& memo = *n.memo;
         if (parentStale && escape(memo)) {
+            memo.subtree.reset();
             static const bool debugEscape = std::getenv("JSONUI_DEBUG_ESCAPE") != nullptr;
             if (debugEscape && !memo.stale)
                 std::fprintf(stderr, "escape-stale e=%d tree=%d %s\n", memo.escape, memo.treeLookup,
@@ -396,6 +488,8 @@ void Evaluator::PrepareReuse(std::unique_ptr<LNode>& root) {
     // children of stale controls. Everything under a reusable control moves along with it.
     const auto index = [&](const auto& self, LNode& n, LNode* parent, std::size_t at) -> void {
         if (!n.memo->stale) {
+            // Indexed descendants retain the last adoption flag until exposed as candidates.
+            n.memo->adopted = false;
             previous[n.instanceKey].add(PreviousNode{&n, parent, at});
             return;
         }
@@ -435,13 +529,16 @@ std::unique_ptr<LNode> Evaluator::TryReuse(const std::string& key, const Node& n
             retained->reset();
             PrepareReuse(*previousRoot);
         }
+        candidate->memo->subtree.reset();
         if (debugReuse)
             std::fprintf(stderr, "reject %s stale=%d %s\n", why, candidate->memo->stale, key.c_str());
         for (std::size_t i = 0; i < candidate->kids.size(); ++i)
-            if (auto* kid = candidate->kids[i].get();
-                kid && kid->memo && !kid->memo->stale && kid->memo->escape == 0 &&
-                !(structuralChange && kid->memo->treeLookup))
+            if (auto* kid = candidate->kids[i].get(); kid && kid->memo && !kid->memo->stale &&
+                                                      kid->memo->escape == 0 &&
+                                                      !(structuralChange && kid->memo->treeLookup)) {
+                kid->memo->adopted = false;
                 previous[kid->instanceKey].add(PreviousNode{kid, candidate, i});
+            }
         return nullptr;
     };
     const auto& memo = *candidate->memo;
@@ -498,7 +595,7 @@ std::unique_ptr<LNode> Evaluator::TryReuse(const std::string& key, const Node& n
     if (memo.inheritedAlpha != inheritedAlpha || memo.parentLayer != parentLayer)
         Inherit(*reusedNode, inheritedAlpha, parentLayer);
     keptLayout = !parent && mayKeepLayout;
-    Adopt(*reusedNode);
+    Adopt(*reusedNode, parent != nullptr);
     for (const auto& [group, end] : reusedNode->memo->radioOut)
         radioIndices[group] = end;
     return reusedNode;
@@ -515,7 +612,7 @@ void Evaluator::Inherit(LNode& n, float inheritedAlpha, int parentLayer) {
         Inherit(*kid, n.descendantAlpha, n.layer);
 }
 
-void Evaluator::Adopt(LNode& root) {
+void Evaluator::Adopt(LNode& root, bool child) {
     AnimHost* host = services.anim;
     const auto epoch = host ? host->epoch : 0;
     const auto refresh = [&](LNode& n) {
@@ -555,6 +652,21 @@ void Evaluator::Adopt(LNode& root) {
         }
         return;
     }
+    if (!keptLayout && root.memo->subtree) {
+        const auto& index = *root.memo->subtree;
+        idFilter |= index.ids;
+        root.memo->adopted = true;
+        reused += index.controls;
+        if (host) {
+            for (const auto& key : index.instances)
+                host->liveInstances.insert(key);
+            for (auto* node : index.tracked)
+                refresh(*node);
+        }
+        for (auto* control : index.placed)
+            ResetLayout(*control);
+        return;
+    }
     const auto visit = [&](const auto& self, LNode& n) -> void {
         auto& memo = *n.memo;
         memo.adopted = true;
@@ -572,25 +684,17 @@ void Evaluator::Adopt(LNode& root) {
             return;
         }
         ResetLayout(n);
-        // Children were built in binding order, usually the same as their order in the tree.
-        const auto rank = [](const auto& k) {
-            return k->memo->buildRank;
-        };
-        if (!host || std::ranges::is_sorted(n.kids, {}, rank)) {
-            for (auto& kid : n.kids)
-                self(self, *kid);
-        } else {
-            std::vector<LNode*> kids;
-            kids.reserve(n.kids.size());
-            for (auto& kid : n.kids)
-                kids.push_back(kid.get());
-            std::ranges::sort(kids, {}, rank);
-            for (LNode* kid : kids)
-                self(self, *kid);
-        }
+        VisitChildren(n, host != nullptr, [&](LNode& child) {
+            self(self, child);
+        });
         NoteId(n.id);
     };
+    const auto start = reused;
     visit(visit, root);
+    // Amortize the index over large, independently retained branches only.
+    if (child && !hasScroll && !hasTooltip && !root.memo->subtree && reused - start >= 64 &&
+        CanIndex(services))
+        root.memo->subtree = IndexSubtree(root, reused - start, host != nullptr);
     if (keptLayout && retained && !hasScroll && CanIndex(services))
         *retained = IndexLayout(root, reused, host);
 }

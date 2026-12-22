@@ -1351,6 +1351,8 @@ std::unique_ptr<LNode> Evaluate(const Node& root, const UiData& data, const UiSe
         evaluator.FitScrollbars(*tree);
     if (evaluator.hasSlider && !services.hostWidgetPresentation)
         evaluator.FitSliders(*tree);
+    if (tree->memo)
+        tree->memo->simplePlacement = !evaluator.hasScroll && !evaluator.hasTooltip;
     return tree;
 }
 }

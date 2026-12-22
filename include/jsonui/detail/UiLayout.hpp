@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -286,6 +287,22 @@ struct EvalRead {
     std::vector<std::pair<std::string, std::uint64_t>> events;
 };
 
+struct LNode;
+
+using ControlIdFilter = std::bitset<8192>;
+
+// An adopted subtree owns the controls and reads referenced here. Rebuilding
+// its root invalidates this index before any children can move elsewhere.
+struct SubtreeIndex {
+    std::size_t controls = 0;
+    std::vector<LNode*> placed;
+    std::vector<detail::hashed_view> instances;
+    std::vector<LNode*> tracked;
+    std::vector<const EvalRead*> reads;
+    ControlIdFilter ids;
+    bool hasGrid = false;
+};
+
 // Bookkeeping for incremental evaluation; only present when an EvaluationCache is in use.
 struct NodeMemo {
     std::vector<EvalRead> reads;                                          // made by this control itself
@@ -333,6 +350,7 @@ struct NodeMemo {
     float ownAlpha = 1;
     int ownLayer = 0;
     bool propagateAlpha = false;
+    bool simplePlacement = false; // root only: no scrollbar or tooltip projection last frame
     bool adopted = false; // reused into the current tree
 
     // Only host-owned presentation can reuse placement. Built-in widget
@@ -343,6 +361,7 @@ struct NodeMemo {
     };
 
     std::unique_ptr<LabelWrap> wrap;
+    std::unique_ptr<SubtreeIndex> subtree;
 
     struct Placement {
         float pw, ph, w, h, x, y;

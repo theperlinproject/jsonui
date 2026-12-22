@@ -2,7 +2,6 @@
 #include "jsonui/detail/FastHash.hpp"
 #include "jsonui/detail/UiExpr.hpp"
 #include "jsonui/detail/UiLayout.hpp"
-#include <bitset>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
@@ -77,7 +76,7 @@ class Evaluator {
     size_t instantiated = 0;
 
     // A collision only triggers an extra tree search. FindControl compares the full id.
-    std::bitset<8192> idFilter;
+    ControlIdFilter idFilter;
     void NoteId(std::string_view id) {
         if (!id.empty())
             idFilter[detail::fast_string_hash{}(id) % idFilter.size()] = true;
@@ -165,7 +164,7 @@ class Evaluator {
                                     bool parentVisible, const char* runtimeName, bool artwork, double age,
                                     const std::shared_ptr<const Vars>& inheritedCreation,
                                     const Vars* creationProperties);
-    void Adopt(LNode& reused);
+    void Adopt(LNode& reused, bool child);
     static void Inherit(LNode& n, float inheritedAlpha, int parentLayer);
     // Folds a kept child's memo into its parent's (variable reads, reusability, build order).
     static void Keep(NodeMemo& parent, NodeMemo& child);
