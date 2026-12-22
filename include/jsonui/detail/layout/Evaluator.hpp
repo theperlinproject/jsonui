@@ -72,6 +72,10 @@ class Evaluator {
         hasTooltip |= type == "tooltip_trigger";
     }
 
+    bool HasFittedGrids() const {
+        return !fittedGrids.empty();
+    }
+
     std::size_t reused = 0;
     std::size_t built = 0; // controls instantiated anew (kept or dropped), not reused
     size_t instantiated = 0;

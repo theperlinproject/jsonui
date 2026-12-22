@@ -452,6 +452,78 @@ void authored_hover_tests(bool external, bool incremental) {
     sample(20.3,false,0); assert(host.recs.empty());
     sample(20.31,true,0); // rapid re-entry
 }
+// Server forms put every button below a factory whose output is attached beside it, and grids can
+// create their items while measuring. Their hover artwork must be tracked like authored buttons.
+void generated_hover_test(bool grid) {
+    struct Data final : UiData {
+        bool Global(const std::string&, json::Value&) const override { return false; }
+        std::vector<FactoryItem> Factory(const std::string& name) const override {
+            return name == "rows" ? std::vector<FactoryItem>{{.id = "row"}} : std::vector<FactoryItem>{};
+        }
+    } data;
+    AnimHost host;
+    UiServices services;
+    services.anim = &host;
+    services.hostWidgetPresentation = services.hostWidgetAnimationState = true;
+    Vars input;
+    input["#hovered"] = json::Value(true);
+    std::string hovered;
+    services.controlProperties = [&](std::string_view key) -> const Vars* {
+        return !hovered.empty() && key == hovered ? &input : nullptr;
+    };
+    const auto make = [](const char* name, const char* type, const char* source) {
+        auto n = std::make_shared<Node>();
+        n->name = n->path = name;
+        n->type = type;
+        n->ns = "test";
+        std::string error;
+        assert(json::Value::Parse(source, n->props, error));
+        return n;
+    };
+    auto button = make("button", "button",
+                       R"({"size":[100,40],"default_control":"rest","hover_control":"hot"})");
+    const auto artwork = [&](const char* name, const char* source) {
+        auto n = std::make_unique<Node>(std::move(*make(name, "image", source)));
+        n->path = std::string("button/") + name;
+        button->children.push_back(std::move(n));
+    };
+    artwork("rest", R"({"size":[100,40]})");
+    artwork("hot", R"({"size":[100,40],"anims":[{"anim_type":"alpha","duration":0.5,"from":0,"to":1}]})");
+    Node root;
+    root.name = root.path = "screen";
+    root.type = "panel";
+    root.ns = "test";
+    auto rows = grid ? make("rows", "grid", R"({"size":[200,40],"grid_fill_direction":"horizontal"})")
+                     : make("rows", "factory", R"({"control_ids":{"row":"@test.button"}})");
+    if (grid)
+        rows->gridTemplate = std::make_unique<Node>(std::move(*button));
+    else
+        rows->factoryControls.push_back({"row", button, nullptr});
+    root.children.push_back(std::make_unique<Node>(std::move(*rows)));
+    EvaluationCache cache;
+    const auto tick = [&](double t) -> const LNode& {
+        host.now = t;
+        const LNode* tree = nullptr;
+        for (int pass = 0; pass < 8; ++pass) {
+            tree = EvaluateTree(root, data, services, cache, 200, 100);
+            assert(tree);
+            if (!host.replayNeeded)
+                break;
+        }
+        assert(!host.replayNeeded && tree->hasArtworkAnimation);
+        const LNode& row = *(grid ? tree->kids.at(0)->kids : tree->kids).back();
+        assert(row.type == "button" && row.hasArtworkAnimation);
+        return row;
+    };
+    const auto& idle = tick(0);
+    assert(idle.kids[0]->paint && !idle.kids[1]->paint && host.recs.empty());
+    hovered = idle.instanceKey;
+    assert(near(tick(1).kids[1]->alpha, 0));
+    const auto& hot = tick(1.25);
+    assert(!hot.kids[0]->paint && hot.kids[1]->paint && near(hot.kids[1]->alpha, .5f));
+    hovered.clear();
+    assert(tick(2).kids[0]->paint && host.recs.empty());
+}
 void inherited_bag_tests(bool incremental) {
     struct Host final : UiData {
         int amount = 7;
@@ -648,6 +720,8 @@ int main() {
     hover_tests();
     native_backup_font_test();
     for (bool external : {false,true}) for (bool incremental : {false,true}) authored_hover_tests(external,incremental);
+    generated_hover_test(false);
+    generated_hover_test(true);
     layout_tests();
     inherited_bag_tests(false);
     inherited_bag_tests(true);

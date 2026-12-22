@@ -298,8 +298,10 @@ void Evaluator::ResolvePageIndicators(LNode& n) {
         }
     }
 
-    for (auto& child : n.kids)
+    for (auto& child : n.kids) {
         ResolvePageIndicators(*child);
+        n.hasArtworkAnimation |= child->hasArtworkAnimation;
+    }
 }
 
 void Evaluator::ForgetSubtree(const LNode& child) {
@@ -331,6 +333,7 @@ void Evaluator::AttachSiblingFactoryOutputs(LNode& owner) {
         for (auto& child : output.children) {
             if (siblingFactoryOutputs.contains(child.get()))
                 factories.push_back(child.get());
+            owner.hasArtworkAnimation |= child->hasArtworkAnimation;
             owner.kids.push_back(std::move(child));
         }
         ArrangeFactoryChildren(owner, output.children.size(), output.maximum, output.front);
@@ -380,8 +383,8 @@ void Evaluator::FitGridChildren(LNode& grid, FittedGrid& fit, float width, float
         if (!item)
             return false;
         ResolvePageIndicators(*item);
-        if (!services.hostWidgetPresentation)
-            ApplyWidgetVisuals(*item);
+        if (!services.hostWidgetPresentation || services.hostWidgetAnimationState)
+            ApplyWidgetVisuals(*item, services.hostWidgetPresentation);
         grid.kids.insert(grid.kids.begin() + static_cast<std::ptrdiff_t>(fit.first + fit.count), std::move(item));
         ++fit.count;
         return true;
@@ -1215,6 +1218,13 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
 
 namespace jsonui::engine {
 namespace {
+// Fitted grids create their items while measuring, after their ancestors were flagged.
+bool MarkArtworkAnimations(LNode& n) {
+    for (auto& child : n.kids)
+        n.hasArtworkAnimation |= MarkArtworkAnimations(*child);
+    return n.hasArtworkAnimation;
+}
+
 // `previous`, when given, is the last tree for the same root; unchanged controls move out of it.
 std::unique_ptr<LNode> Evaluate(const Node& root, const UiData& data, const UiServices& services, float guiW,
                                 float guiH, bool memoize, std::unique_ptr<LNode>* previous,
@@ -1277,7 +1287,11 @@ std::unique_ptr<LNode> Evaluate(const Node& root, const UiData& data, const UiSe
     evaluator.EndReuse();
     if (reused)
         *reused = evaluator.reused;
-    if (AnimHost* host = services.anim)
+    // Drops the tracks and binding records of controls that are gone.
+    const auto retireRecords = [&] {
+        AnimHost* host = services.anim;
+        if (!host)
+            return;
         for (auto it = host->recs.begin(); it != host->recs.end();)
             it = (it->second.seen != host->epoch &&
                   (!host->liveInstances.contains(std::string_view(it->second.ownerKey)) ||
@@ -1285,7 +1299,6 @@ std::unique_ptr<LNode> Evaluate(const Node& root, const UiData& data, const UiSe
                   (it->second.destroyName.empty() || !host->destroyedSeen.contains(it->second.destroyName)))
                      ? host->recs.erase(it)
                      : std::next(it);
-    if (AnimHost* host = services.anim)
         std::erase_if(host->bindingRecs, [&](const auto& entry) {
             // Controls of the new tree hold raw pointers to their records (NodeMemo::bindingRecs)
             // and refresh `seen` when their bindings run or when they are adopted, so a record
@@ -1295,6 +1308,11 @@ std::unique_ptr<LNode> Evaluate(const Node& root, const UiData& data, const UiSe
                    (!host->liveInstances.contains(std::string_view(entry.second.ownerKey)) ||
                     host->epoch - entry.second.seen > 600);
         });
+    };
+    // Fitted grids create their items while measuring. Until then those look gone.
+    const bool itemsPending = tree && evaluator.HasFittedGrids();
+    if (!itemsPending)
+        retireRecords();
     if (!tree)
         return nullptr;
     if (AnimHost* host = services.anim; host && host->events.contains("screen.exit_pop")) {
@@ -1319,29 +1337,33 @@ std::unique_ptr<LNode> Evaluate(const Node& root, const UiData& data, const UiSe
             *scrollPlacementOnly = changed;
         return tree;
     }
-    if (!services.hostWidgetPresentation || services.hostWidgetAnimationState) {
+    const bool presentsArtwork = !services.hostWidgetPresentation || services.hostWidgetAnimationState;
+    if (presentsArtwork)
         layout::ApplyWidgetVisuals(*tree, services.hostWidgetPresentation);
-        if (auto* host = services.anim; host &&
-            (tree->hasArtworkAnimation || !host->activeWidgetArtwork.empty())) {
-            AnimHost::KeySet active;
-            const auto collect = [&](const auto& self, const LNode& n) -> void {
-                if (!n.visible || !n.paint || !n.hasArtworkAnimation)
-                    return;
-                if (n.widgetArtwork)
-                    active.insert(n.instanceKey);
-                for (const auto& child : n.kids)
-                    self(self, *child);
-            };
-            collect(collect, *tree);
-            if (active != host->activeWidgetArtwork) {
-                host->activeWidgetArtwork = std::move(active);
-                host->replayNeeded = true;
-                host->animating = true;
-            }
-        }
-    }
     evaluator.Measure(*tree, guiW, guiH, layout::kUnknown, layout::kUnknown, layout::kUnknown,
                       layout::kUnknown, true);
+    if (itemsPending) {
+        MarkArtworkAnimations(*tree);
+        retireRecords();
+    }
+    if (auto* host = services.anim;
+        host && presentsArtwork && (tree->hasArtworkAnimation || !host->activeWidgetArtwork.empty())) {
+        AnimHost::KeySet active;
+        const auto collect = [&](const auto& self, const LNode& n) -> void {
+            if (!n.visible || !n.paint || !n.hasArtworkAnimation)
+                return;
+            if (n.widgetArtwork)
+                active.insert(n.instanceKey);
+            for (const auto& child : n.kids)
+                self(self, *child);
+        };
+        collect(collect, *tree);
+        if (active != host->activeWidgetArtwork) {
+            host->activeWidgetArtwork = std::move(active);
+            host->replayNeeded = true;
+            host->animating = true;
+        }
+    }
     if (rebuilt)
         *rebuilt = evaluator.built;
     if (evaluator.hasTooltip)
