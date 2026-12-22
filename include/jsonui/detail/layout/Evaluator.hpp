@@ -1,10 +1,11 @@
 #pragma once
+#include "jsonui/detail/FastHash.hpp"
 #include "jsonui/detail/UiExpr.hpp"
 #include "jsonui/detail/UiLayout.hpp"
+#include <bitset>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
-#include "jsonui/detail/FastHash.hpp"
 
 namespace jsonui::engine::layout {
 class Dim;
@@ -55,6 +56,8 @@ class Evaluator {
         previousRoot = nullptr;
     }
 
+    AnimHost::KeyViews previousInstances;
+    std::unique_ptr<RetainedLayout>* retained = nullptr;
     bool mayKeepLayout = false, keptLayout = false;
     // Valid only for a fully adopted, single ordinary scroll view.
     LNode* retainedView = nullptr;
@@ -73,15 +76,11 @@ class Evaluator {
     std::size_t built = 0; // controls instantiated anew (kept or dropped), not reused
     size_t instantiated = 0;
 
-    // Hashes of the ids of every control created or adopted in this evaluation (never removed):
-    // a strict superset of the ids a tree lookup can find, so an absent hash skips the search.
-    struct IdentityHash {
-        std::size_t operator()(std::uint64_t h) const noexcept { return static_cast<std::size_t>(h); }
-    };
-    std::unordered_set<std::uint64_t, IdentityHash> idHashes;
+    // A collision only triggers an extra tree search. FindControl compares the full id.
+    std::bitset<8192> idFilter;
     void NoteId(std::string_view id) {
         if (!id.empty())
-            idHashes.insert(detail::fast_string_hash{}(id));
+            idFilter[detail::fast_string_hash{}(id) % idFilter.size()] = true;
     }
 
   private:
@@ -107,9 +106,6 @@ class Evaluator {
     struct NameScope {
         NameScope* parent = nullptr;
         const LNode* owner = nullptr;
-        // Keys view the names stored in the LNodes and Nodes of the tree being built, which outlive
-        // every scope, so building the scopes allocates no strings.
-        std::unordered_map<std::string_view, const LNode*, detail::fast_string_hash> names{}, direct{};
         std::vector<const LNode*> pendingChildren;
         std::size_t childIndex = 0;
     };
@@ -169,7 +165,7 @@ class Evaluator {
                                     bool parentVisible, const char* runtimeName, bool artwork, double age,
                                     const std::shared_ptr<const Vars>& inheritedCreation,
                                     const Vars* creationProperties);
-    void Adopt(LNode& reused, NameScope* into);
+    void Adopt(LNode& reused);
     static void Inherit(LNode& n, float inheritedAlpha, int parentLayer);
     // Folds a kept child's memo into its parent's (variable reads, reusability, build order).
     static void Keep(NodeMemo& parent, NodeMemo& child);

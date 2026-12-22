@@ -44,7 +44,7 @@ const LNode* Evaluator::FindControl(const std::string& name, bool siblingOnly, b
     }
     // No control of this id has been built or adopted in this evaluation: the search below can
     // only fail (it walks built controls only).
-    if (!idHashes.contains(detail::fast_string_hash{}(name)))
+    if (!idFilter[detail::fast_string_hash{}(name) % idFilter.size()])
         return nullptr;
     const auto* root = activeScope;
     if (siblingOnly) {

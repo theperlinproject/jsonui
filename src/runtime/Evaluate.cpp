@@ -310,10 +310,6 @@ void Evaluator::ForgetSubtree(const LNode& child) {
             ForgetSubtree(*descendant);
     fittedGrids.erase(&child);
     pageIndicators.erase(&child);
-    for (auto* scope = activeScope; scope; scope = scope->parent) {
-        std::erase_if(scope->names, [&](const auto& entry) { return entry.second == &child; });
-        std::erase_if(scope->direct, [&](const auto& entry) { return entry.second == &child; });
-    }
     if (auto* anim = services.anim) {
         anim->liveInstances.erase(detail::hashed_view(child.instanceKey));
         anim->evaluatedAnimationOwners.erase(detail::hashed_view(child.instanceKey));
@@ -508,20 +504,6 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
             n->memo->paint = n->paint;
             if (parentRecord && parentRecord->memo)
                 Keep(*parentRecord->memo, *n->memo);
-        }
-        if (scope.parent) {
-            // The owner is implicit in its scope. Only materialize aliases when
-            // propagating to the parent; a descendant can shadow the source name.
-            if (node.name != n->id && !scope.names.contains(node.name))
-                scope.parent->names.insert_or_assign(node.name, n.get());
-
-            // Move non-conflicting entries without allocating or copying names at every depth.
-            // Conflicting names still follow the original last-child-wins ordering.
-            scope.parent->names.merge(scope.names);
-            for (const auto& [name, ptr] : scope.names)
-                scope.parent->names.insert_or_assign(name, ptr);
-            scope.parent->names.insert_or_assign(n->id, n.get());
-            scope.parent->direct.insert_or_assign(n->id, n.get());
         }
         return std::move(n);
     };
@@ -1236,12 +1218,25 @@ namespace {
 std::unique_ptr<LNode> Evaluate(const Node& root, const UiData& data, const UiServices& services, float guiW,
                                 float guiH, bool memoize, std::unique_ptr<LNode>* previous,
                                 std::size_t* reused, std::size_t* rebuilt = nullptr,
-                                bool* keptLayout = nullptr, bool* scrollPlacementOnly = nullptr) {
+                                bool* keptLayout = nullptr, bool* scrollPlacementOnly = nullptr,
+                                std::unique_ptr<RetainedLayout>* retained = nullptr) {
     layout::Evaluator evaluator(data, services);
     evaluator.EnableMemo(memoize);
+    evaluator.retained = retained;
     if (AnimHost* host = services.anim) {
         host->epoch++;
-        host->liveInstances.clear();
+        // The host can consume its live set between evaluations. Only keep the exact
+        // views from this tree, including the original owner of duplicate keys.
+        if (retained && *retained &&
+            std::ranges::equal(host->liveInstances, (*retained)->instances, [](const auto& a, const auto& b) {
+                return a.text.data() == b.text.data() && a.text.size() == b.text.size() && a.hash == b.hash;
+            })) {
+            evaluator.previousInstances.swap(host->liveInstances);
+        } else {
+            if (retained)
+                retained->reset();
+            host->liveInstances.clear();
+        }
         host->liveStorage.clear();
         host->evaluatedAnimationOwners.clear();
         host->animating = false;
@@ -1440,11 +1435,13 @@ const LNode* EvaluateTree(const Node& root, const UiData& data, const UiServices
     std::size_t reused = 0;
     std::size_t rebuilt = 0;
     cache.tree_ = Evaluate(root, data, services, guiW, guiH, true, previous ? &previous : nullptr, &reused,
-                           &rebuilt, &cache.keptLayout, &cache.scrollPlacementOnly);
+                           &rebuilt, &cache.keptLayout, &cache.scrollPlacementOnly, &cache.retained_);
     if (cache.retainRetired && previous)
         cache.retired_.push_back(std::move(previous));
-    if (!cache.keptLayout)
+    if (!cache.keptLayout) {
+        cache.retained_.reset();
         cache.digest_.reset();
+    }
     cache.reusedControls = reused;
     cache.rebuiltControls = rebuilt;
     cache.volatileReasons.clear();

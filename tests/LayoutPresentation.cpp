@@ -150,6 +150,73 @@ void retained_layout_test() {
     assert(evaluate(240)->scrollRange == 0 && cache.keptLayout);
 }
 
+void retained_grid_test() {
+    struct GridData final : UiData {
+        std::string caption = "First";
+
+        bool Global(const std::string& name, json::Value& out) const override {
+            if (name != "#caption")
+                return false;
+            out = json::Value(caption);
+            return true;
+        }
+    } data;
+
+    UiServices services;
+    AnimHost anim;
+    services.anim = &anim;
+    services.cacheHostReads = true;
+    services.hostWidgetPresentation = true;
+    services.textWidth = [](const std::string& s, float scale, FontKind) {
+        return s.size() * 6.f * scale;
+    };
+    EvaluationCache cache;
+    Node grid;
+    grid.name = grid.path = "grid";
+    grid.type = "grid";
+    for (const char* id : {"first", "second"}) {
+        auto& label = *grid.children.emplace_back(std::make_unique<Node>());
+        label.name = label.path = id;
+        label.type = "label";
+        label.props.Set("text", json::Value("#caption"));
+        auto& binding = label.bindings.emplace_back(json::Value::MakeObject());
+        binding.Set("binding_name", json::Value("#caption"));
+    }
+    const auto evaluate = [&](float width) {
+        ++anim.now;
+        return EvaluateTree(grid, data, services, cache, width, 200.f);
+    };
+    const auto first = LayoutDigest(*evaluate(320));
+    for (int i = 0; i < 4; ++i) {
+        assert(LayoutDigest(*evaluate(320)) == first && cache.keptLayout);
+        assert(cache.reusedControls == 3 && anim.liveInstances.size() == 3);
+    }
+    anim.liveInstances.clear();
+    assert(evaluate(320) && anim.liveInstances.size() == 3);
+    data.caption = "New";
+    const auto* changed = evaluate(320);
+    assert(!cache.keptLayout);
+    for (const auto& label : changed->kids)
+        assert(label->text == data.caption);
+    assert(evaluate(320) && cache.keptLayout);
+    assert(evaluate(240)->w == 240 && !cache.keptLayout);
+    assert(evaluate(240) && cache.keptLayout);
+    Vars overrides;
+    overrides["#edit_display_text"] = json::Value("Override");
+    services.controlOverrides = [&](std::string_view key) -> const Vars* {
+        return key == "first" ? &overrides : nullptr;
+    };
+    ++services.contentGeneration;
+    assert(evaluate(240)->kids.front()->text == "Override" && !cache.keptLayout);
+    overrides.clear();
+    assert(evaluate(240)->kids.front()->text == data.caption && !cache.keptLayout);
+    services.controlOverrides = {};
+    grid.props.Set("grid_dimension_binding", json::Value("dimensions"));
+    ++services.contentGeneration;
+    assert(evaluate(240));
+    assert(evaluate(240) && !cache.keptLayout);
+}
+
 void retained_scroll_test() {
     EmptyData data;
     UiServices services;
@@ -401,6 +468,7 @@ int main() {
     retained_label_test();
     repeated_siblings_test();
     retained_layout_test();
+    retained_grid_test();
     retained_scroll_test();
     hover_tests();
     native_backup_font_test();

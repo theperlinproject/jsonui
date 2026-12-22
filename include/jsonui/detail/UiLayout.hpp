@@ -454,11 +454,20 @@ struct LNode {
 std::unique_ptr<LNode> EvaluateTree(const Node& root, const UiData& data, const UiServices& services,
                                     float guiW, float guiH);
 
+// Non-owning index of a fully retained tree. Discard before moving any child out of it.
+struct RetainedLayout {
+    std::vector<const EvalRead*> reads;
+    std::vector<detail::hashed_view> instances;
+    std::vector<LNode*> tracked;
+    std::size_t controls = 0;
+};
+
 // Keeps the previous evaluation so the next one can reuse every control whose inputs (bindings,
 // collections, variables, widget state) did not change, instead of rebuilding the whole tree.
 class EvaluationCache {
   public:
     void Reset() {
+        retained_.reset();
         if (retainRetired && tree_)
             retired_.push_back(std::move(tree_));
         else
@@ -497,6 +506,7 @@ class EvaluationCache {
   private:
     friend const LNode* EvaluateTree(const Node&, const UiData&, const UiServices&, EvaluationCache&, float,
                                      float);
+    std::unique_ptr<RetainedLayout> retained_;
     std::unique_ptr<LNode> tree_;
     std::optional<std::uint64_t> digest_;
     std::vector<std::unique_ptr<LNode>> retired_;

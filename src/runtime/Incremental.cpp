@@ -50,6 +50,52 @@ void ResetLayout(LNode& n) {
     n.lines.clear();
 }
 
+bool CanIndex(const UiServices& services) {
+    return services.cacheHostReads && services.hostWidgetPresentation && !services.hostWidgetAnimationState &&
+           !services.controlProperties && !services.controlOverrides &&
+           (!services.anim || services.anim->destroyed.empty());
+}
+
+// Only collapse reads with identical keys and answers. The host still supplies
+// every distinct value each frame, including missing bindings that may appear.
+struct ReadHash {
+    std::size_t operator()(const EvalRead* r) const {
+        return detail::fast_string_hash{}(r->a) ^ (detail::fast_string_hash{}(r->b) << 1) ^
+               static_cast<std::size_t>(r->index);
+    }
+};
+
+struct SameRead {
+    bool operator()(const EvalRead* a, const EvalRead* b) const {
+        return a->kind == b->kind && a->index == b->index && a->a == b->a && a->b == b->b;
+    }
+};
+
+std::unique_ptr<RetainedLayout> IndexLayout(LNode& root, std::size_t count, const AnimHost* host) {
+    auto index = std::make_unique<RetainedLayout>();
+    index->controls = count;
+    if (host)
+        index->instances.assign(host->liveInstances.begin(), host->liveInstances.end());
+    std::unordered_set<const EvalRead*, ReadHash, SameRead> seen;
+    const auto visit = [&](const auto& self, LNode& n) -> void {
+        const auto& memo = *n.memo;
+        if (host && (memo.animationReads || !memo.bindingRecs.empty()))
+            index->tracked.push_back(&n);
+        for (auto& kid : n.kids)
+            self(self, *kid);
+        for (const auto& read : memo.reads) {
+            if (read.kind == EvalRead::Kind::Global || read.kind == EvalRead::Kind::CollectionValue) {
+                const auto [it, inserted] = seen.insert(&read);
+                if (!inserted && (*it)->found == read.found && (!read.found || (*it)->value == read.value))
+                    continue;
+            }
+            index->reads.push_back(&read);
+        }
+    };
+    visit(visit, root);
+    return index;
+}
+
 } // namespace
 
 void Evaluator::Record(EvalRead read) const {
@@ -243,6 +289,22 @@ void Evaluator::PrepareReuse(std::unique_ptr<LNode>& root) {
     structuralChange = false;
     if (!root || !root->memo)
         return;
+    if (retained && *retained) {
+        if (mayKeepLayout && CanIndex(services) &&
+            std::ranges::all_of((*retained)->reads, [&](const EvalRead* read) {
+                return Requery(*read);
+            })) {
+            root->memo->adopted = false;
+            previous[root->instanceKey].add(PreviousNode{root.get(), nullptr, 0});
+            return;
+        }
+        retained->reset();
+    }
+    if (!previousInstances.empty()) {
+        previousInstances.clear();
+        services.anim->liveInstances.swap(previousInstances);
+    }
+    bool hasGrid = false;
     // Post-order: a control is stale when any of its own reads changed or any child is stale.
     const auto visit = [&](const auto& self, LNode& n) -> bool {
         auto& memo = *n.memo;
@@ -250,8 +312,17 @@ void Evaluator::PrepareReuse(std::unique_ptr<LNode>& root) {
         // Grid fitting and dynamic widget motion still require full placement. Collect
         // scroll roles during dependency validation, without a second tree search.
         if (mayKeepLayout) {
-            if (n.type == "grid" || n.type == "grid_page_indicator")
+            if (n.type == "grid_page_indicator")
                 mayKeepLayout = false;
+            if (n.type == "grid") {
+                hasGrid = true;
+                // Fitted grids are already volatile. A string dimension not resolved by the
+                // property bag can read the host during placement, outside memo recording.
+                const auto* binding = n.Get("grid_dimension_binding");
+                if (!services.hostWidgetPresentation || services.hostWidgetAnimationState ||
+                    (binding && binding->IsString() && !n.bag.Find(binding->StringOrEmpty())))
+                    mayKeepLayout = false;
+            }
             if (n.type == "scroll_view") {
                 if (retainedView || !n.visible || n.scrollViewportLength <= 0 ||
                     n.Bool("touch_mode", false) || n.Bool("jump_to_bottom_on_update", false) ||
@@ -297,7 +368,7 @@ void Evaluator::PrepareReuse(std::unique_ptr<LNode>& root) {
         return stale;
     };
     visit(visit, *root);
-    if (hasScroll && (!retainedViewport || !retainedView || hasTooltip || hasSlider))
+    if (hasScroll && (hasGrid || !retainedViewport || !retainedView || hasTooltip || hasSlider))
         mayKeepLayout = false;
     // Top-down: a control that reads above itself is valid only while the ancestor it reaches is
     // unchanged; an ancestor is stale when anything under it is, so a stale parent decides.
@@ -359,6 +430,11 @@ std::unique_ptr<LNode> Evaluator::TryReuse(const std::string& key, const Node& n
     static const bool debugReuse = std::getenv("JSONUI_DEBUG_REUSE") != nullptr;
     const char* why = "";
     const auto rebuild = [&]() -> std::unique_ptr<LNode> {
+        if (retained && *retained) {
+            // A root input changed independently of the indexed host reads.
+            retained->reset();
+            PrepareReuse(*previousRoot);
+        }
         if (debugReuse)
             std::fprintf(stderr, "reject %s stale=%d %s\n", why, candidate->memo->stale, key.c_str());
         for (std::size_t i = 0; i < candidate->kids.size(); ++i)
@@ -421,10 +497,8 @@ std::unique_ptr<LNode> Evaluator::TryReuse(const std::string& key, const Node& n
     // A parent fading in, or moved to another layer, changes only these inherited values.
     if (memo.inheritedAlpha != inheritedAlpha || memo.parentLayer != parentLayer)
         Inherit(*reusedNode, inheritedAlpha, parentLayer);
-    // The caller pushed a name scope for the control it was about to build; the reused subtree
-    // registers its names in the scope above it, exactly where the rebuilt control would have.
     keptLayout = !parent && mayKeepLayout;
-    Adopt(*reusedNode, activeScope ? activeScope->parent : nullptr);
+    Adopt(*reusedNode);
     for (const auto& [group, end] : reusedNode->memo->radioOut)
         radioIndices[group] = end;
     return reusedNode;
@@ -441,9 +515,46 @@ void Evaluator::Inherit(LNode& n, float inheritedAlpha, int parentLayer) {
         Inherit(*kid, n.descendantAlpha, n.layer);
 }
 
-void Evaluator::Adopt(LNode& root, NameScope* into) {
+void Evaluator::Adopt(LNode& root) {
     AnimHost* host = services.anim;
     const auto epoch = host ? host->epoch : 0;
+    const auto refresh = [&](LNode& n) {
+        const auto& memo = *n.memo;
+        // Settled animation tracks: their records stay current exactly as a rebuild running
+        // them would leave them (seen this epoch, ticked now, consulted events observed).
+        bool animated = false;
+        for (const auto& read :
+             memo.animationReads ? std::span<const EvalRead>(memo.reads) : std::span<const EvalRead>()) {
+            if (read.kind != EvalRead::Kind::Animation)
+                continue;
+            animated = true;
+            if (const auto rec = host->recs.find(read.a); rec != host->recs.end()) {
+                rec->second.seen = epoch;
+                rec->second.lastTick = host->now;
+            }
+            for (const auto& event : read.events)
+                host->observedEvents.insert(event.first);
+        }
+        if (animated)
+            host->evaluatedAnimationOwners.emplace(n.instanceKey);
+        // Keep binding records alive and their visibility history exactly as a rebuild would.
+        for (auto* rec : memo.bindingRecs)
+            if (rec->seen != epoch) {
+                rec->previousVisible = rec->seen + 1 == epoch && rec->visible;
+                rec->seen = epoch;
+            }
+    };
+    if (keptLayout && retained && *retained) {
+        const auto& index = **retained;
+        root.memo->adopted = true;
+        reused += index.controls;
+        if (host) {
+            host->liveInstances.swap(previousInstances);
+            for (auto* node : index.tracked)
+                refresh(*node);
+        }
+        return;
+    }
     const auto visit = [&](const auto& self, LNode& n) -> void {
         auto& memo = *n.memo;
         memo.adopted = true;
@@ -451,29 +562,7 @@ void Evaluator::Adopt(LNode& root, NameScope* into) {
         ++reused;
         if (host) {
             host->liveInstances.insert(detail::hashed_view(n.instanceKey, memo.keyHash));
-            // Settled animation tracks: their records stay current exactly as a rebuild running
-            // them would leave them (seen this epoch, ticked now, consulted events observed).
-            bool animated = false;
-            for (const auto& read : memo.animationReads ? std::span<const EvalRead>(memo.reads)
-                                                         : std::span<const EvalRead>()) {
-                if (read.kind != EvalRead::Kind::Animation)
-                    continue;
-                animated = true;
-                if (const auto rec = host->recs.find(read.a); rec != host->recs.end()) {
-                    rec->second.seen = epoch;
-                    rec->second.lastTick = host->now;
-                }
-                for (const auto& event : read.events)
-                    host->observedEvents.insert(event.first);
-            }
-            if (animated)
-                host->evaluatedAnimationOwners.emplace(n.instanceKey);
-            // Keep binding records alive and their visibility history exactly as a rebuild would.
-            for (auto* rec : memo.bindingRecs)
-                if (rec->seen != epoch) {
-                    rec->previousVisible = rec->seen + 1 == epoch && rec->visible;
-                    rec->seen = epoch;
-                }
+            refresh(n);
         }
         // No name lookups, placement or measurement follow an intact root. Still advance the
         // animation epoch and keep binding records live, including those in hidden subtrees.
@@ -483,15 +572,11 @@ void Evaluator::Adopt(LNode& root, NameScope* into) {
             return;
         }
         ResetLayout(n);
-        // Names propagate like the original builds did: the source alias first, then the subtree
-        // in build order, then the control's own id (later entries win).
-        if (into && n.src && n.src->name != n.id)
-            into->names.insert_or_assign(n.src->name, &n);
         // Children were built in binding order, usually the same as their order in the tree.
         const auto rank = [](const auto& k) {
             return k->memo->buildRank;
         };
-        if (std::ranges::is_sorted(n.kids, {}, rank)) {
+        if (!host || std::ranges::is_sorted(n.kids, {}, rank)) {
             for (auto& kid : n.kids)
                 self(self, *kid);
         } else {
@@ -503,13 +588,11 @@ void Evaluator::Adopt(LNode& root, NameScope* into) {
             for (LNode* kid : kids)
                 self(self, *kid);
         }
-        if (into)
-            into->names.insert_or_assign(n.id, &n);
         NoteId(n.id);
     };
     visit(visit, root);
-    if (into)
-        into->direct.insert_or_assign(root.id, &root);
+    if (keptLayout && retained && !hasScroll && CanIndex(services))
+        *retained = IndexLayout(root, reused, host);
 }
 
 } // namespace jsonui::engine::layout
