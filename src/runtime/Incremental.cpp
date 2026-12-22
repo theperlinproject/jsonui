@@ -370,7 +370,7 @@ void Evaluator::PrepareReuse(std::unique_ptr<LNode>& root) {
     if (!root || !root->memo)
         return;
     if (retained && *retained) {
-        if (mayKeepLayout && CanIndex(services) &&
+        if (!reopened && mayKeepLayout && CanIndex(services) &&
             std::ranges::all_of((*retained)->reads, [&](const EvalRead* read) {
                 return Requery(*read);
             })) {
@@ -390,7 +390,7 @@ void Evaluator::PrepareReuse(std::unique_ptr<LNode>& root) {
     const auto visit = [&](const auto& self, LNode& n) -> bool {
         auto& memo = *n.memo;
         if (memo.subtree) {
-            if (indexable && std::ranges::all_of(memo.subtree->reads, [&](const EvalRead* read) {
+            if (!reopened && indexable && std::ranges::all_of(memo.subtree->reads, [&](const EvalRead* read) {
                     return Requery(*read);
                 })) {
                 hasGrid |= memo.subtree->hasGrid;
@@ -432,7 +432,7 @@ void Evaluator::PrepareReuse(std::unique_ptr<LNode>& root) {
         memo.adopted = false;
         memo.nextRank = 0;
         // The root has no ancestor to be reused with, except for reads of the whole tree.
-        bool stale = !memo.reusable ||
+        bool stale = !memo.reusable || (reopened && memo.fromRecord) ||
                      (&n == root.get() && memo.escape != 0 && memo.escape != NodeMemo::kEscapeRoot);
         for (auto& kid : n.kids)
             stale = (kid && kid->memo ? self(self, *kid) : true) || stale;

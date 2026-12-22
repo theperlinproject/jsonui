@@ -544,8 +544,100 @@ void layout_tests() {
     evaluator.Measure(root, 200, 100, kUnknown, kUnknown, kUnknown, kUnknown, true);
     assert(near(label.h, 0));
 }
+
+// A kept tree shows the same content as a new one when its screen is opened again with other data.
+void reopened_screen_test() {
+    struct Loot final : UiData {
+        std::string name;
+        bool known = true, shown = true;
+        bool Global(const std::string& binding, json::Value& out) const override {
+            if (binding == "#shown") {
+                out = json::Value(shown);
+                return true;
+            }
+            if (binding != "#name" || !known)
+                return false;
+            out = json::Value(name);
+            return true;
+        }
+    };
+    Node root;
+    root.name = root.path = "screen";
+    root.type = "panel";
+    const auto conditions = {"none", "once", "visible", "visibility_changed", "always_when_visible"};
+    for (const char* condition : conditions) {
+        auto& label = *root.children.emplace_back(std::make_unique<Node>());
+        label.name = label.path = condition;
+        label.type = "label";
+        label.props.Set("text", json::Value("#name"));
+        auto shown = json::Value::MakeObject();
+        shown.Set("binding_name", json::Value("#shown"));
+        shown.Set("binding_name_override", json::Value("#visible"));
+        label.bindings.push_back(std::move(shown));
+        auto binding = json::Value::MakeObject();
+        binding.Set("binding_name", json::Value("#name"));
+        binding.Set("binding_condition", json::Value(condition));
+        label.bindings.push_back(std::move(binding));
+    }
+    Vars state;
+    UiServices services;
+    services.textWidth = [](const std::string& s, float scale, FontKind) { return s.size() * 6.f * scale; };
+    services.controlProperties = [&](std::string_view key) -> const Vars* {
+        return state.empty() || key == "screen" ? nullptr : &state;
+    };
+    const auto texts = [](const LNode& tree) {
+        std::vector<std::string> out;
+        for (const auto& kid : tree.kids) {
+            const auto* name = kid->bag.Find("#name");
+            out.push_back(kid->text + (kid->visible ? "|shown|" : "|hidden|") + (name ? name->Dump() : "none"));
+        }
+        return out;
+    };
+    AnimHost kept;
+    EvaluationCache cache;
+    Loot loot;
+    for (const char* name : {"Bread", "Sword", "", "Bow"}) {
+        enum Visibility { Shown, Hidden, Blinking };
+        struct Opening {
+            bool known;
+            Visibility visibility;
+        };
+        for (const auto [known, visibility] :
+             {Opening{true, Shown}, {false, Shown}, {true, Shown}, {true, Blinking}, {false, Hidden},
+              {true, Hidden}, {false, Blinking}, {true, Blinking}, {false, Hidden}}) {
+            loot.name = name;
+            loot.known = known;
+            loot.shown = visibility == Shown;
+            kept.Reopen();
+            AnimHost anim;
+            EvaluationCache reference;
+            for (int frame = 0; frame < 5; ++frame) {
+                // Rebuild every control once, so its conditional bindings use their records.
+                state.clear();
+                if (frame == 2)
+                    state["#touched"] = json::Value(true);
+                if (visibility == Blinking)
+                    loot.shown = frame == 1 || frame == 3;
+                kept.now = anim.now = frame;
+                services.anim = &kept;
+                const auto* again = EvaluateTree(root, loot, services, cache, 320, 200);
+                services.anim = &anim;
+                const auto* fresh = EvaluateTree(root, loot, services, reference, 320, 200);
+                assert(again && fresh && texts(*again) == texts(*fresh));
+            }
+        }
+    }
+    services.anim = &kept;
+    loot.known = loot.shown = true;
+    for (int opening = 0; opening < 2; ++opening) {
+        kept.Reopen();
+        EvaluateTree(root, loot, services, cache, 320, 200);
+    }
+    assert(cache.reusedControls > 0); // the same content is not built again
+}
 }
 int main() {
+    reopened_screen_test();
     retained_label_test();
     repeated_siblings_test();
     retained_layout_test();

@@ -146,6 +146,8 @@ struct AnimHost {
     uint64_t nextEventSerial = 0;
     std::unordered_set<std::string> observedEvents;
     bool replayNeeded = false;
+    // Set by Reopen() for the next evaluation.
+    bool reopened = false;
     animation_notifications notifications;
     std::string rootKey;
     KeySet destroyed;
@@ -187,6 +189,26 @@ struct AnimHost {
 
     void Fire(const std::string& name) {
         FireAt(name, now);
+    }
+
+    // Opens the screen again while its evaluated tree is kept: animations, artwork and one-time
+    // bindings start over, as they would on a new tree. Binding records are emptied in place,
+    // because the controls of the kept tree point at them.
+    void Reopen() {
+        if (rootKey.empty())
+            return;
+        recs.clear();
+        events.clear();
+        eventSerials.clear();
+        activeWidgetArtwork.clear();
+        notifications = {};
+        for (auto& [key, record] : bindingRecs) {
+            record.value = {};
+            record.hasValue = record.readOnce = record.delivered = false;
+            record.visible = record.previousVisible = false;
+        }
+        reopened = true;
+        Fire("screen.entrance_push");
     }
 
     void Notify(animation_event event) {
@@ -325,6 +347,9 @@ struct NodeMemo {
     // control transfers these dependencies to its parent with an owned key.
     bool absentState = false;
     bool absentOverride = false;
+    // A binding condition kept the value of its record without asking the host, which `reads`
+    // does not show. Records start over when the screen is opened again.
+    bool fromRecord = false;
     // Radio toggles number themselves in build order per group: the group counters this subtree
     // started from (first toggle of each group) and left behind (after its last toggle).
     std::vector<std::pair<std::string, int>> radioIn, radioOut;

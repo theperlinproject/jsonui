@@ -58,6 +58,7 @@ class Evaluator {
     AnimHost::KeyViews previousInstances;
     std::unique_ptr<RetainedLayout>* retained = nullptr;
     bool mayKeepLayout = false, keptLayout = false;
+    bool reopened = false; // the host opened the screen again since the previous tree
     // Valid only for a fully adopted, single ordinary scroll view.
     LNode* retainedView = nullptr;
     LNode* retainedViewport = nullptr;

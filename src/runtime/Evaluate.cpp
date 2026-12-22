@@ -483,6 +483,7 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
             if (n->memo->absentOverride)
                 into.reads.push_back({.kind = EvalRead::Kind::Override, .a = n->instanceKey});
             into.animationReads |= n->memo->animationReads;
+            into.fromRecord |= n->memo->fromRecord;
             std::ranges::move(n->memo->reads, std::back_inserter(into.reads));
             MergeVarReads(into, *n->memo);
             into.reusable = into.reusable && n->memo->reusable;
@@ -1242,6 +1243,7 @@ std::unique_ptr<LNode> Evaluate(const Node& root, const UiData& data, const UiSe
         host->animating = false;
         host->observedEvents.clear();
         host->replayNeeded = false;
+        evaluator.reopened = std::exchange(host->reopened, false);
         const std::string key = root.ns + "." + (root.path.empty() ? root.name : root.path);
         if (host->rootKey != key) {
             const bool switching = !host->rootKey.empty();

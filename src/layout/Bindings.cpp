@@ -702,6 +702,10 @@ void Evaluator::ApplyBindings(LNode& n, const std::vector<Collection>& collectio
                 blocked = visible == rec->previousVisible;
             }
             if (blocked) {
+                // An empty record would ask the host here, or hold no value to fall back on.
+                if (n.memo && rec)
+                    n.memo->fromRecord |= rec->hasValue || rec->readOnce ||
+                                          (condition == "visibility_changed" && visible);
                 if (rec) {
                     rec->delivered = false;
                     if (rec->hasValue)
