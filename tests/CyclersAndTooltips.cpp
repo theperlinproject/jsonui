@@ -74,16 +74,11 @@ int main() {
     galleryServices.localize = [](const std::string& key) {
         return key == "gallery.first" ? std::string("Start") : key;
     };
-    galleryServices.textureSize = [](const std::string& path, int& w, int& h) {
-        w = path == "textures/first" ? 9 : 17;
-        h = 11;
-        return true;
-    };
     gallery.set_services(galleryServices);
     const auto& initialGallery = gallery.layout(viewport);
     CHECK(get(initialGallery, "caption").text == "Start");
     CHECK(get(initialGallery, "picture").properties.Find("texture")->StringOrEmpty() == "textures/first");
-    CHECK(get(initialGallery, "picture").bounds.width == 9);
+    CHECK(get(initialGallery, "picture").bounds.width == viewport.width);
     CHECK(std::ranges::any_of(initialGallery.draws, [&](const auto& draw) {
         return draw.kind == command_kind::label &&
                initialGallery.controls[draw.control_index].id == "caption";
@@ -100,8 +95,7 @@ int main() {
     CHECK(get(advanced, "caption").text == "Wider caption" &&
           get(advanced, "caption").bounds.width > narrowCaption);
     const auto& secondImage = get(advanced, "picture");
-    CHECK(secondImage.properties.Find("texture")->StringOrEmpty() == "textures/second" &&
-          secondImage.bounds.width == 17);
+    CHECK(secondImage.properties.Find("texture")->StringOrEmpty() == "textures/second");
     CHECK(secondImage.properties.Find("texture_file_system")->StringOrEmpty() == "InUserPackage");
     gallery.fire("button.menu_tab_right");
     CHECK(get(gallery.layout(viewport), "caption").text == "Last");

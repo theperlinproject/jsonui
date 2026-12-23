@@ -102,7 +102,6 @@ class Evaluator {
     bool SameFactory(const std::string& name, const std::vector<FactoryItem>& previous) const;
     mutable std::unordered_map<std::string, std::vector<FactoryItem>> factories;
 
-    std::unordered_map<std::string, std::pair<int, int>> imageSizes;
     std::unordered_map<std::string, int> radioIndices;
     std::unordered_map<const Node*, std::vector<std::size_t>> childOrders;
     std::unordered_map<const Node*, std::vector<std::size_t>> propertyOrders;

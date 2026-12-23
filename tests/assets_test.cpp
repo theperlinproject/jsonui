@@ -231,17 +231,22 @@ int main() {
     auto mountedScreen = mounted.create("filesystem.page");
     mountedScreen.set("#provider", jsonui::value("InServerPackage"));
     const auto& mountedFrame = mountedScreen.layout({120, 100});
-    check(mountedFrame.controls[1].bounds.width == 16 && mountedFrame.controls[2].bounds.width == 12 &&
-              mountedFrame.controls[3].bounds.width == 9,
-          "Intrinsic sizing keeps equal texture names separate across providers");
+    const auto provider = [](const jsonui::frame& frame, std::size_t index) {
+        return jsonui::texture_file_system(frame.controls[index].properties);
+    };
+    check(provider(mountedFrame, 1) != provider(mountedFrame, 2) &&
+              provider(mountedFrame, 2) == "InAppPackage" && provider(mountedFrame, 3) == "InServerPackage",
+          "Equal texture names stay separate across providers");
+    check(mountedFrame.controls[1].bounds.width == 120 && mountedFrame.controls[1].bounds.height == 100,
+          "An image with a default size fills its parent, whatever its texture");
     mountedScreen.set("#provider", jsonui::value("InAppPackage"));
-    check(mountedScreen.layout({120, 100}).controls[3].bounds.width == 12,
+    check(provider(mountedScreen.layout({120, 100}), 3) == "InAppPackage",
           "A provider binding changes the asset while keeping its name");
     mountedScreen.set("#provider", jsonui::value());
     check(jsonui::texture_file_system(mountedScreen.layout({120, 100}).controls[3].properties).empty(),
           "A null provider binding selects the unresolved provider");
     check(mounted.reload(), "Reload mounted files");
     auto reopened = mounted.create("filesystem.page");
-    check(reopened.layout({120, 100}).controls[2].bounds.width == 12, "Reload keeps the provider mounts");
+    check(provider(reopened.layout({120, 100}), 2) == "InAppPackage", "Reload keeps the provider mounts");
     std::cout << "Asset and localization checks passed\n";
 }
