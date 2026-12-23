@@ -195,5 +195,33 @@ int main() {
     searchable.set("#row_text", value(std::string("Wings")));
     CHECK(paths(searchable.layout(view), "entry").size() == 1);
 
+    // The common toggle template puts a true state in its property bag. The toggle still starts from
+    // toggle_default_state, and a control reading it sees that state.
+    value switchDocument;
+    CHECK(value::Parse(R"JSON({
+        "namespace":"switchboard",
+        "base":{"type":"toggle","$start|default":false,"toggle_default_state":"$start",
+            "property_bag":{"#toggle_state":true}},
+        "reader":{"type":"panel","size":[10,10],"bindings":[
+            {"binding_type":"view","source_control_name":"$source","source_property_name":"#toggle_state",
+                "target_property_name":"#visible"}
+        ]},
+        "page":{"type":"screen","controls":[
+            {"off@switchboard.base":{}},
+            {"on@switchboard.base":{"$start":true}},
+            {"bound@switchboard.base":{"bindings":[{"binding_name":"#power","binding_name_override":"#toggle_state"}]}},
+            {"off_reader@switchboard.reader":{"$source":"off"}},
+            {"on_reader@switchboard.reader":{"$source":"on"}},
+            {"bound_reader@switchboard.reader":{"$source":"bound"}}
+        ]}
+    })JSON",
+                       switchDocument, gridError));
+    auto switches = ctx.create_document(switchDocument, "switchboard.page");
+    CHECK(paths(switches.layout(view), "off_reader").empty());
+    CHECK(paths(switches.layout(view), "on_reader").size() == 1);
+    CHECK(paths(switches.layout(view), "bound_reader").empty());
+    switches.set("#power", value(true));
+    CHECK(paths(switches.layout(view), "bound_reader").size() == 1);
+
     std::cout << "Binding scope and condition checks passed\n";
 }

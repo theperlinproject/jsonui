@@ -705,6 +705,11 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
             }
         }
     };
+    // A toggle owns its state: the value a template puts in its property bag is not a starting state.
+    if ((n->type == "toggle" || n->type == "dropdown") && !n->bag.Find("#toggle_state")) {
+        const auto* initial = node.props.Find("toggle_default_state");
+        n->bag.Set("#toggle_state", json::Value(initial && Truthy(ResolveValue(*n, *initial, vars))));
+    }
     applyOverrides();
     ApplyBindings(*n, collections, vars, parentVisible);
     applyOverrides();
