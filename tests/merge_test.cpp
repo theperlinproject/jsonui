@@ -14,6 +14,14 @@
 namespace fs = std::filesystem;
 
 int main() {
+    {
+        // Packs end some files with a second value, which the game never reads.
+        jsonui::json::Value value;
+        std::string error;
+        CHECK(jsonui::json::Value::ParseFirst("// pack\n{\"a\":1}{}", value, error) && value.Find("a"));
+        CHECK(!jsonui::json::Value::Parse("{\"a\":1}{}", value, error));
+        CHECK(!jsonui::json::Value::ParseFirst("{\"a\":", value, error));
+    }
     auto dir =
         fs::temp_directory_path() /
         ("jsonui-merge-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));

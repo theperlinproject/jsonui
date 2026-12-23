@@ -426,7 +426,8 @@ void DumpValue(std::string& out, const Value& j, int indent, int level) {
 }
 }
 
-bool Value::Parse(std::string_view text, Value& out, std::string& error) {
+namespace {
+bool ParseText(std::string_view text, Value& out, std::string& error, bool whole) {
     if (text.size() >= 3 && static_cast<unsigned char>(text[0]) == 0xEF &&
         static_cast<unsigned char>(text[1]) == 0xBB && static_cast<unsigned char>(text[2]) == 0xBF)
         text.remove_prefix(3);
@@ -436,7 +437,7 @@ bool Value::Parse(std::string_view text, Value& out, std::string& error) {
     Value value;
     const bool ok = parser.ParseValue(value);
     parser.SkipSpace();
-    if (parser.pos != text.size())
+    if (whole && parser.pos != text.size())
         parser.Fail("unexpected trailing data");
     if (!ok || !parser.error.empty()) {
         error = std::move(parser.error);
@@ -444,6 +445,15 @@ bool Value::Parse(std::string_view text, Value& out, std::string& error) {
     }
     out = std::move(value);
     return true;
+}
+}
+
+bool Value::Parse(std::string_view text, Value& out, std::string& error) {
+    return ParseText(text, out, error, true);
+}
+
+bool Value::ParseFirst(std::string_view text, Value& out, std::string& error) {
+    return ParseText(text, out, error, false);
 }
 
 std::string Value::Text() const {

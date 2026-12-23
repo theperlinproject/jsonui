@@ -198,6 +198,8 @@ class Value {
     bool Equivalent(const Value& other) const;
 
     static bool Parse(std::string_view text, Value& out, std::string& error);
+    // Reads the first value and ignores what follows it, as the game does with UI files.
+    static bool ParseFirst(std::string_view text, Value& out, std::string& error);
     // Display text for a scalar: strings verbatim, integers in decimal, reals without a trailing ".0".
     std::string Text() const;
     std::string Dump(int indent = -1) const;

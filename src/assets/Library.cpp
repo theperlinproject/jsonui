@@ -507,7 +507,7 @@ bool UiLibrary::Scan() {
                 stamps.emplace_back(name, stamp);
             json::Value doc;
             std::string text, error;
-            if (!read(*actual, text, true) || !json::Value::Parse(text, doc, error) || !doc.IsObject()) {
+            if (!read(*actual, text, true) || !json::Value::ParseFirst(text, doc, error) || !doc.IsObject()) {
                 problems.push_back(name + ": invalid UI document " + error);
                 continue;
             }
@@ -587,7 +587,7 @@ const Vars& UiLibrary::GlobalVariables() {
             }
             json::Value root;
             std::string error;
-            if (!json::Value::Parse(text, root, error)) {
+            if (!json::Value::ParseFirst(text, root, error)) {
                 problems.push_back(path + ": " + error);
                 continue;
             }
