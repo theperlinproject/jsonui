@@ -336,6 +336,16 @@ struct NodeMemo {
     // it reaches, never re-parented on its own.
     static constexpr std::uint8_t kEscapeRoot = 255;
     std::uint8_t escape = 0;
+    // Controls outside the subtree that its view bindings found by searching the whole tree. They
+    // do not tie the subtree to an ancestor: it is valid wherever the same search still ends at
+    // the same, kept control. `up` counts the levels to the closest ancestor holding both.
+    struct ViewSource {
+        std::string name;
+        std::uint64_t stamp;
+        std::uint8_t up;
+        bool operator==(const ViewSource&) const = default;
+    };
+    std::vector<ViewSource> viewSources;
     // Names other controls were looked up by in the subtree (view bindings): a subtree is not
     // reused when a control of such a name was newly built before it in the same evaluation.
     std::vector<std::string> viewNames;

@@ -707,8 +707,89 @@ void reopened_screen_test() {
     }
     assert(cache.reusedControls > 0); // the same content is not built again
 }
+
+// Controls that read another one by name are kept while a sibling moves, and still follow the
+// control the name leads to.
+void view_source_test() {
+    struct Host final : UiData {
+        std::unordered_map<std::string, json::Value> values;
+        bool Global(const std::string& name, json::Value& out) const override {
+            const auto it = values.find(name);
+            if (it != values.end())
+                out = it->second;
+            return it != values.end();
+        }
+    } host;
+    json::Value document;
+    std::string error;
+    const bool parsed = json::Value::Parse(R"({"namespace":"test",
+        "screen":{"type":"panel","controls":[
+            {"title":{"type":"panel","ignored":"#no_early","bindings":[{"binding_name":"#no_early"},
+                {"binding_name":"#early","binding_name_override":"#t"}]}},
+            {"header":{"type":"panel","ignored":"#no_header","bindings":[{"binding_name":"#no_header"}],"controls":[
+                {"title":{"type":"panel","bindings":[{"binding_name":"#title","binding_name_override":"#t"}]}}]}},
+            {"body":{"type":"panel","controls":[
+                {"ticker":{"type":"panel","bindings":[{"binding_name":"#tick"}]}},
+                {"first@test.row":{}},{"second@test.row":{}},{"third@test.row":{}}]}}]},
+        "row":{"type":"panel","controls":[{"text":{"type":"panel","bindings":[
+            {"binding_type":"view","source_control_name":"title","source_property_name":"#t",
+                "target_property_name":"#shown"}]}}]}})",
+                                           document, error);
+    assert(parsed);
+    const auto library = UiLibrary::WithDocument(nullptr, document);
+    BuildReport report;
+    const auto root = BuildTree(*library, "test.screen", {}, report);
+    assert(root);
+    EvaluationCache cache;
+    UiServices services;
+    services.cacheHostReads = true;
+    const auto evaluate = [&](EvaluationCache& into) {
+        std::vector<std::string> shown;
+        const auto visit = [&](const auto& self, const LNode& n) -> void {
+            if (n.id == "text")
+                shown.push_back(n.bag.Find("#shown") ? n.bag.Find("#shown")->Dump() : "none");
+            for (const auto& kid : n.kids)
+                self(self, *kid);
+        };
+        const auto* tree = EvaluateTree(*root, host, services, into, 320, 200);
+        assert(tree);
+        visit(visit, *tree);
+        return shown;
+    };
+    const auto show = [&](const char* expected) {
+        const auto shown = evaluate(cache);
+        EvaluationCache reference;
+        assert(shown == evaluate(reference) && shown.size() == 3);
+        for (const auto& text : shown)
+            assert(text == json::Value(expected).Dump());
+    };
+    host.values = {{"#no_early", json::Value(true)}, {"#early", json::Value("early")},
+                   {"#no_header", json::Value(false)}, {"#title", json::Value("title")}};
+    show("title");
+    for (int tick = 0; tick < 3; ++tick) {
+        host.values["#tick"] = json::Value(tick);
+        show("title");
+        assert(cache.rebuiltControls <= 4 && cache.reusedControls >= 8); // the ticker and its ancestors
+    }
+    host.values["#title"] = json::Value("renamed");
+    show("renamed");
+    host.values["#no_early"] = json::Value(false);
+    show("early");
+    host.values["#no_early"] = json::Value(true);
+    show("renamed");
+    host.values["#no_early"] = json::Value(false);
+    host.values["#no_header"] = json::Value(true);
+    show("early");
+    // The name leads nowhere: what a kept reader showed must not stay.
+    host.values["#no_early"] = json::Value(true);
+    host.values["#tick"] = json::Value(9);
+    const auto lost = evaluate(cache);
+    EvaluationCache reference;
+    assert(lost == evaluate(reference) && lost == std::vector<std::string>(3, json::Value("").Dump()));
+}
 }
 int main() {
+    view_source_test();
     reopened_screen_test();
     retained_label_test();
     repeated_siblings_test();

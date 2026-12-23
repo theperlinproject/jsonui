@@ -345,8 +345,19 @@ void Evaluator::MergeVarReads(NodeMemo& into, const NodeMemo& from) {
     into.treeLookup = into.treeLookup || from.treeLookup;
 }
 
+void Evaluator::MergeViewSources(NodeMemo& into, const NodeMemo& from, std::uint8_t levels) {
+    for (const auto& source : from.viewSources) {
+        if (source.up <= levels)
+            continue; // the source is inside `into`'s subtree
+        NodeMemo::ViewSource view{source.name, source.stamp, static_cast<std::uint8_t>(source.up - levels)};
+        if (std::ranges::find(into.viewSources, view) == into.viewSources.end())
+            into.viewSources.push_back(std::move(view));
+    }
+}
+
 void Evaluator::Keep(NodeMemo& parent, NodeMemo& child) {
     MergeVarReads(parent, child);
+    MergeViewSources(parent, child, 1);
     for (const auto& [group, start] : child.radioIn)
         if (std::ranges::find(parent.radioOut, group, &std::pair<std::string, int>::first) ==
             parent.radioOut.end())
@@ -461,7 +472,8 @@ void Evaluator::PrepareReuse(std::unique_ptr<LNode>& root) {
     visit(visit, *root);
     if (hasScroll && (hasGrid || !retainedViewport || !retainedView || hasTooltip || hasSlider))
         mayKeepLayout = false;
-    // Top-down: a control that reads above itself is valid only while the ancestor it reaches is
+    // Top-down: a control that depends on the tree above it (other than through NodeMemo::viewSources,
+    // which TryReuse checks) is valid only while the ancestor it reaches is
     // unchanged; an ancestor is stale when anything under it is, so a stale parent decides.
     // When factories or collections changed, whole-tree lookups depend on the whole tree.
     const auto escape = [&](const NodeMemo& memo) {
@@ -581,6 +593,12 @@ std::unique_ptr<LNode> Evaluator::TryReuse(const std::string& key, const Node& n
     for (const auto& name : memo.viewNames)
         if (freshNames.contains(std::string_view(name)))
             return why = "fresh view name", rebuild();
+    // The views that read further away hold while their search ends at the control they read.
+    for (const auto& source : memo.viewSources) {
+        const auto* now = FindControl(source.name, false);
+        if (!now || now->stamp != source.stamp)
+            return why = "view source", rebuild();
+    }
     // Radio toggles inside keep their indices only if every group counter starts where it did.
     for (const auto& [group, start] : memo.radioIn) {
         const auto it = radioIndices.find(group);

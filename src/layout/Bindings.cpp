@@ -205,7 +205,11 @@ const LNode* Evaluator::FindViewSource(const LNode& node, const json::Value& bin
                 ++up;
             if (!scope || up >= NodeMemo::kEscapeRoot)
                 TreeView();
-            else
+            else if (!sibling && !ancestor) {
+                NodeMemo::ViewSource view{name, found->stamp, static_cast<std::uint8_t>(up)};
+                if (up > 0 && std::ranges::find(memo.viewSources, view) == memo.viewSources.end())
+                    memo.viewSources.push_back(std::move(view));
+            } else
                 memo.escape = std::max(memo.escape, static_cast<std::uint8_t>(sibling ? std::max<std::size_t>(up, 1) : up));
         }
     }

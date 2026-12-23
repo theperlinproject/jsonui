@@ -173,6 +173,8 @@ class Evaluator {
     // Folds a kept child's memo into its parent's (variable reads, reusability, build order).
     static void Keep(NodeMemo& parent, NodeMemo& child);
     static void MergeVarReads(NodeMemo& into, const NodeMemo& from);
+    // `levels`: how far `from`'s control is below `into`'s.
+    static void MergeViewSources(NodeMemo& into, const NodeMemo& from, std::uint8_t levels);
     int widgetDepth = 0;
     // Nesting depth of the control being instantiated, and that of the innermost control whose
     // widget visuals rewrite its descendants (an edit box): those descendants are reused only
