@@ -164,6 +164,7 @@ class Evaluator {
     };
     std::unordered_map<std::string_view, Candidates, detail::fast_string_hash> previous;
     std::unique_ptr<LNode>* previousRoot = nullptr;
+    std::unique_ptr<LNode> spare; // a control that was given up for a kept one, ready for the next
     std::unique_ptr<LNode> TryReuse(const std::string& key, const Node& node, const Vars* factoryVars,
                                     int parentLayer, float inheritedAlpha, bool parentEnabled,
                                     bool parentVisible, const char* runtimeName, bool artwork, double age,

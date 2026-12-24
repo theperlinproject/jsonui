@@ -427,7 +427,7 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
         return nullptr;
     }
     ++instantiated;
-    auto n = std::make_unique<LNode>();
+    auto n = spare ? std::move(spare) : std::make_unique<LNode>();
     static std::atomic<std::uint64_t> stamps{0};
     n->stamp = stamps.fetch_add(1, std::memory_order_relaxed) + 1;
     n->src = &node;
@@ -439,7 +439,8 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
         (services.hostWidgetAnimationState && parentRecord &&
          (parentRecord->type == "button" || parentRecord->type == "toggle")));
     if (memoize) {
-        n->memo = std::make_unique<NodeMemo>();
+        if (!n->memo)
+            n->memo = std::make_unique<NodeMemo>();
         auto& memo = *n->memo;
         memo.node = &node;
         memo.inheritedBag = inheritedBag;
@@ -606,6 +607,17 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
                          creationProperties)) {
             if (parentRecord && parentRecord->memo)
                 Keep(*parentRecord->memo, *reused->memo);
+            // Undo what was set above and is not set again for every control.
+            auto& memo = *n->memo;
+            memo.reads.clear();
+            memo.runtimeName.clear();
+            memo.creationProperties.reset();
+            memo.escape = 0;
+            n->collection.clear();
+            n->index = -1;
+            n->initialAnimationAge = 0;
+            n->animationAgeKeyed = false;
+            spare = std::move(n);
             return reused;
         }
     }
