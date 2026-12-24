@@ -397,8 +397,11 @@ struct NodeMemo {
     std::unique_ptr<LabelWrap> wrap;
     std::unique_ptr<SubtreeIndex> subtree;
 
+    // Where the control's own properties put it in a parent of that size.
     struct Placement {
-        float pw, ph, w, h, x, y;
+        float pw, ph, w, h;
+        float offsetX = 0, offsetY = 0, anchorX = 0, anchorY = 0;
+        bool anchored = false; // whether the anchor was asked for (rows of a stack often have none)
     };
 
     std::optional<Placement> placement;

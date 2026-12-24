@@ -62,13 +62,11 @@ void Evaluator::SizeSpecs(LNode& n, Dim& w, Dim& h) const {
     } else if (size && size->IsString()) {
         w = h = ParseDim(*size);
     }
-    const bool fill = n.Bool("fill", false);
     if (w.empty() || h.empty()) {
         Term hundred{Term::Pct, 100, 1};
         Term def{Term::Default, 0, 1};
 
         const bool intrinsic = n.IsLabel();
-        (void)fill;
         if (n.type == "grid")
             hundred.kind = Term::PctChildren;
         if (w.empty())
@@ -457,10 +455,9 @@ void Evaluator::PlaceGrid(LNode& n, std::vector<LNode*>& live, float ax, float a
                 child.visible = false;
                 continue;
             }
-            float ox = 0, oy = 0;
-            Offset(child, n.w, n.h, ox, oy);
-            child.x = static_cast<float>(col) * cellW + ox;
-            child.y = static_cast<float>(row) * cellH + oy;
+            const auto at = PlacementOf(child, n.w, n.h, false);
+            child.x = static_cast<float>(col) * cellW + at.offsetX;
+            child.y = static_cast<float>(row) * cellH + at.offsetY;
             Place(child, ax + child.x, ay + child.y);
         }
         return;
@@ -473,6 +470,7 @@ void Evaluator::PlaceGrid(LNode& n, std::vector<LNode*>& live, float ax, float a
         x[c + 1] = x[c] + colWidth[c];
     for (size_t r = 0; r < rowHeight.size(); ++r)
         y[r + 1] = y[r] + rowHeight[r];
+    const bool childAnchors = n.Bool("use_child_anchors", false);
     for (size_t i = 0; i < live.size(); ++i) {
         size_t c, r;
         if (!GridCell(n, *live[i], i, static_cast<int>(colWidth.size()), static_cast<int>(rowHeight.size()),
@@ -480,18 +478,17 @@ void Evaluator::PlaceGrid(LNode& n, std::vector<LNode*>& live, float ax, float a
             live[i]->visible = false;
             continue;
         }
-        float ox = 0, oy = 0;
-        Offset(*live[i], n.w, n.h, ox, oy);
+        const auto at = PlacementOf(*live[i], n.w, n.h, false);
         float cx = 0, cy = 0;
-        if (n.Bool("use_child_anchors", false))
+        if (childAnchors)
             AnchorPosition(*live[i], colWidth[c], rowHeight[r], cx, cy);
-        live[i]->x = x[c] + cx + ox;
-        live[i]->y = y[r] + cy + oy;
+        live[i]->x = x[c] + cx + at.offsetX;
+        live[i]->y = y[r] + cy + at.offsetY;
         Place(*live[i], ax + live[i]->x, ay + live[i]->y);
     }
 }
 
-void Evaluator::AnchorFraction(const std::string& name, float& fx, float& fy) {
+void Evaluator::AnchorFraction(std::string_view name, float& fx, float& fy) {
     fx = fy = 0.5f;
     if (name.empty() || name == "center")
         return;
@@ -522,14 +519,21 @@ void Evaluator::AnchorFraction(const std::string& name, float& fx, float& fy) {
     }
 }
 
+namespace {
+std::string_view Anchor(const LNode& k, const char* key) {
+    const auto* name = k.Get(key);
+    return name ? std::string_view(name->StringOrEmpty()) : std::string_view{};
+}
+}
+
 void Evaluator::AnchorPosition(const LNode& k, float pw, float ph, float& x, float& y) const {
     float ffx, ffy, tfx, tfy;
-    AnchorFraction(k.Str("anchor_from"), ffx, ffy);
+    AnchorFraction(Anchor(k, "anchor_from"), ffx, ffy);
     if (k.anchoredOffset) {
         tfx = ffx;
         tfy = ffy;
     } else {
-        AnchorFraction(k.Str("anchor_to"), tfx, tfy);
+        AnchorFraction(Anchor(k, "anchor_to"), tfx, tfy);
     }
     x = pw * ffx - k.w * tfx;
     y = ph * ffy - k.h * tfy;
@@ -552,12 +556,27 @@ void Evaluator::Offset(const LNode& k, float pw, float ph, float& x, float& y) c
     }
     if (k.anchoredOffset && k.anchoredOffset->relative) {
         float ax, ay;
-        AnchorFraction(k.Str("anchor_from"), ax, ay);
+        AnchorFraction(Anchor(k, "anchor_from"), ax, ay);
         if (ax != .5f)
             x = (1.f - 2.f * ax) * k.anchoredOffset->fractions[0] * pw;
         if (ay != .5f)
             y = (1.f - 2.f * ay) * k.anchoredOffset->fractions[1] * ph;
     }
+}
+
+NodeMemo::Placement Evaluator::PlacementOf(LNode& k, float pw, float ph, bool anchored) const {
+    auto* kept = services.hostWidgetPresentation && k.memo && !k.anchoredOffset ? &k.memo->placement : nullptr;
+    if (kept && *kept && (*kept)->pw == pw && (*kept)->ph == ph && (*kept)->w == k.w && (*kept)->h == k.h &&
+        (!anchored || (*kept)->anchored))
+        return **kept;
+    NodeMemo::Placement at{pw, ph, k.w, k.h};
+    Offset(k, pw, ph, at.offsetX, at.offsetY);
+    if (anchored)
+        AnchorPosition(k, pw, ph, at.anchorX, at.anchorY);
+    at.anchored = anchored;
+    if (kept)
+        *kept = at;
+    return at;
 }
 
 }

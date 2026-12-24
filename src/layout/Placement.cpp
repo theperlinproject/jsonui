@@ -298,9 +298,8 @@ void Evaluator::Measure(LNode& n, float pw, float ph, float fillW, float fillH, 
 void Evaluator::Place(LNode& n, float ax, float ay) {
     n.ax = ax;
     n.ay = ay;
-    const bool retained = services.hostWidgetPresentation && !services.hostWidgetAnimationState;
     if (n.IsLabel()) {
-        auto* memo = retained && !services.fonts ? n.memo.get() : nullptr;
+        auto* memo = services.hostWidgetPresentation && !services.fonts ? n.memo.get() : nullptr;
         if (memo && memo->wrap && memo->wrap->w == n.w && memo->wrap->h == n.h &&
             !memo->wrap->lines.empty()) {
             n.lines = std::move(memo->wrap->lines);
@@ -360,21 +359,14 @@ void Evaluator::Place(LNode& n, float ax, float ay) {
         for (auto& k : n.kids) {
             if (!k->visible)
                 continue;
-            float ox = 0, oy = 0;
-            Offset(*k, n.w, n.h, ox, oy);
+            const auto at = PlacementOf(*k, n.w, n.h, childAnchors);
             if (vertical) {
-                float cx = 0, cy = 0;
-                if (childAnchors)
-                    AnchorPosition(*k, n.w, n.h, cx, cy);
-                k->x = cx + ox;
-                k->y = cursor + oy;
+                k->x = (childAnchors ? at.anchorX : 0.f) + at.offsetX;
+                k->y = cursor + at.offsetY;
                 cursor += k->h;
             } else {
-                float cx = 0, cy = 0;
-                if (childAnchors)
-                    AnchorPosition(*k, n.w, n.h, cx, cy);
-                k->x = cursor + ox;
-                k->y = cy + oy;
+                k->x = cursor + at.offsetX;
+                k->y = (childAnchors ? at.anchorY : 0.f) + at.offsetY;
                 cursor += k->w;
             }
             Place(*k, ax + k->x, ay + k->y);
@@ -392,21 +384,9 @@ void Evaluator::Place(LNode& n, float ax, float ay) {
                 continue;
             // Anchors and dimension expressions belong to the retained node.
             // Absolute origin still follows the parent every time it moves.
-            auto* pos = retained && k->memo && !k->anchoredOffset ? &k->memo->placement : nullptr;
-            if (pos && *pos && (*pos)->pw == n.w && (*pos)->ph == n.h && (*pos)->w == k->w &&
-                (*pos)->h == k->h) {
-                k->x = (*pos)->x;
-                k->y = (*pos)->y;
-            } else {
-                float ox = 0, oy = 0;
-                Offset(*k, n.w, n.h, ox, oy);
-                float cx = 0, cy = 0;
-                AnchorPosition(*k, n.w, n.h, cx, cy);
-                k->x = cx + ox;
-                k->y = cy + oy;
-                if (pos)
-                    *pos = NodeMemo::Placement{n.w, n.h, k->w, k->h, k->x, k->y};
-            }
+            const auto at = PlacementOf(*k, n.w, n.h, true);
+            k->x = at.anchorX + at.offsetX;
+            k->y = at.anchorY + at.offsetY;
             Place(*k, ax + k->x, ay + k->y);
         }
     }

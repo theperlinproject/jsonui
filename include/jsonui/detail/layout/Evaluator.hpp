@@ -358,10 +358,12 @@ class Evaluator {
 
     void PlaceGrid(LNode& n, std::vector<LNode*>& live, float ax, float ay);
 
-    static void AnchorFraction(const std::string& name, float& fx, float& fy);
+    static void AnchorFraction(std::string_view name, float& fx, float& fy);
 
     void AnchorPosition(const LNode& k, float pw, float ph, float& x, float& y) const;
 
     void Offset(const LNode& k, float pw, float ph, float& x, float& y) const;
+
+    NodeMemo::Placement PlacementOf(LNode& k, float pw, float ph, bool anchored) const;
 };
 }

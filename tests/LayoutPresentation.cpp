@@ -245,7 +245,7 @@ void retained_grid_test() {
     assert(evaluate(240) && !cache.keptLayout);
 }
 
-void partial_reuse_test(bool animated) {
+void partial_reuse_test(bool animated, bool widgetAnimations) {
     struct Data final : UiData {
         std::string counter, caption = "First";
         bool shown = true;
@@ -291,6 +291,7 @@ void partial_reuse_test(bool animated) {
     services.anim = animated ? &anim : nullptr;
     services.cacheHostReads = true;
     services.hostWidgetPresentation = true;
+    services.hostWidgetAnimationState = widgetAnimations;
     services.textWidth = [](const std::string& s, float scale, FontKind) {
         return s.size() * 6.f * scale;
     };
@@ -307,7 +308,7 @@ void partial_reuse_test(bool animated) {
         const auto& group = *tree->kids[1];
         assert(group.visible == data.shown && group.kids.size() == 80);
         if (frame == 2)
-            assert(group.memo->subtree);
+            assert((group.memo->subtree != nullptr) == !widgetAnimations);
         if (animated)
             assert(anim.liveInstances.size() == 83);
         UiServices fresh = services;
@@ -824,8 +825,8 @@ int main() {
     repeated_siblings_test();
     retained_layout_test();
     retained_grid_test();
-    partial_reuse_test(false);
-    partial_reuse_test(true);
+    for (bool animated : {false, true}) for (bool widgetAnimations : {false, true})
+        partial_reuse_test(animated, widgetAnimations);
     retained_scroll_test();
     hover_tests();
     native_backup_font_test();
