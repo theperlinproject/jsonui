@@ -1,4 +1,5 @@
 #include "BrArchive.hpp"
+#include "jsonui/detail/FastHash.hpp"
 #include "jsonui/detail/FileIo.hpp"
 #include "jsonui/detail/JsonUi.hpp"
 #include "jsonui/detail/UiExpr.hpp"
@@ -8,12 +9,14 @@
 #include <stdexcept>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <mutex>
 
 namespace fs = std::filesystem;
 
@@ -52,6 +55,59 @@ void VisitSectionArchives(const fs::path& directory, const auto& visit) {
         if (it->path().extension() == ".brarchive" && it->is_regular_file(fileError))
             visit(it->path());
     }
+}
+
+// Libraries that read the same text share one parsed document while any of them uses it.
+class DocumentPool {
+  public:
+    std::shared_ptr<const json::Value> Parse(std::string_view text, std::string& error) {
+        const auto slot =
+            Find({text.size(), detail::fast_string_hash{}(text), std::hash<std::string_view>{}(text)});
+        const std::lock_guard lock(slot->mutex);
+        auto document = slot->document.lock();
+        if (document)
+            return document;
+        json::Value parsed;
+        if (!json::Value::ParseFirst(text, parsed, error))
+            return nullptr;
+        document = std::make_shared<const json::Value>(std::move(parsed));
+        slot->document = document;
+        return document;
+    }
+
+    void RemoveUnused() {
+        const std::lock_guard lock(mutex);
+        std::erase_if(slots, [](const auto& entry) {
+            if (entry.second.use_count() != 1)
+                return false;
+            const std::lock_guard slotLock(entry.second->mutex);
+            return entry.second->document.expired();
+        });
+    }
+
+  private:
+    using Key = std::array<std::size_t, 3>;
+
+    struct Slot {
+        std::mutex mutex;
+        std::weak_ptr<const json::Value> document;
+    };
+
+    std::shared_ptr<Slot> Find(const Key& key) {
+        const std::lock_guard lock(mutex);
+        auto& slot = slots[key];
+        if (!slot)
+            slot = std::make_shared<Slot>();
+        return slot;
+    }
+
+    std::mutex mutex;
+    std::map<Key, std::shared_ptr<Slot>> slots;
+};
+
+DocumentPool& Documents() {
+    static DocumentPool pool;
+    return pool;
 }
 
 std::string ElementName(const json::Value& element) {
@@ -310,6 +366,7 @@ bool UiLibrary::Scan() {
     watchedJsonCount = 0;
     watchedArchiveCount = 0;
 
+    Documents().RemoveUnused();
     std::unordered_map<std::string, std::string> fileNamespaces;
     std::vector<std::string> registered;
     std::unordered_set<std::string> registeredSet;
@@ -505,13 +562,13 @@ bool UiLibrary::Scan() {
             const auto stamp = cached != looseStamps.end() ? cached->second : Stamp(name);
             if (cached == looseStamps.end() && !std::binary_search(found.begin(), found.end(), *actual))
                 stamps.emplace_back(name, stamp);
-            json::Value doc;
+            std::shared_ptr<const json::Value> doc;
             std::string text, error;
-            if (!read(*actual, text, true) || !json::Value::ParseFirst(text, doc, error) || !doc.IsObject()) {
+            if (!read(*actual, text, true) || !(doc = Documents().Parse(text, error)) || !doc->IsObject()) {
                 problems.push_back(name + ": invalid UI document " + error);
                 continue;
             }
-            const auto* declared = doc.Find("namespace");
+            const auto* declared = doc->Find("namespace");
             std::string ns;
             if (declared && declared->IsString())
                 ns = declared->StringOrEmpty();
@@ -535,8 +592,7 @@ bool UiLibrary::Scan() {
                 fileNamespaces[rel] = ns;
                 fileNamespaces[*actual] = ns;
             }
-            documents.push_back(std::move(doc));
-            files.push_back({rel, name, r, stamp, ns, &documents.back()});
+            files.push_back({rel, name, r, stamp, ns, std::move(doc)});
         }
     }
     if (packRoots) {
@@ -869,12 +925,12 @@ std::shared_ptr<UiLibrary> UiLibrary::WithDocument(std::shared_ptr<UiLibrary> ba
         result->parentLibrary = std::move(base);
     }
     result->globalsLoaded = true;
-    result->documents.push_back(std::move(document));
+    const auto shared = std::make_shared<const json::Value>(std::move(document));
     auto& space = result->namespaces[ns];
     space.files.push_back(result->files.size());
-    result->files.push_back({"<editor>", "<editor>", 0, 0, ns, &result->documents.back(), true});
+    result->files.push_back({"<editor>", "<editor>", 0, 0, ns, shared, true});
     if (result->packRoots) {
-        const auto& editor = result->documents.back();
+        const auto& editor = *shared;
         const bool shadowsPackDefinition = std::ranges::any_of(editor.ObjectOrEmpty(), [&](const auto& member) {
             return member.first != "namespace" && member.second.IsObject() &&
                    space.defs.contains(SplitName(member.first));

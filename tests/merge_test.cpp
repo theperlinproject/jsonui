@@ -77,6 +77,23 @@ int main() {
     CHECK(buttons && buttons->ArrayOrEmpty().size() == 1);
     CHECK(buttons->ArrayOrEmpty()[0].Find("from_button_id")->StringOrEmpty() == "button.slot1");
 
+    {
+        jsonui::engine::UiLibrary other;
+        other.SetRoots({(dir / "base").string()});
+        CHECK(other.Scan());
+        const auto* original = other.Find("demo", "panel");
+        CHECK(original && original->json->Find("controls")->ArrayOrEmpty().size() == 3);
+        jsonui::engine::UiLibrary same;
+        same.SetRoots({(dir / "base").string()});
+        CHECK(same.Scan() && same.Find("demo", "panel")->json == original->json);
+
+        fs::create_directories(dir / "changed");
+        std::ofstream(dir / "changed/ui.json") << R"({"namespace":"demo","panel":{"type":"label"}})";
+        same.SetRoots({(dir / "changed").string()});
+        CHECK(same.Scan() && same.Find("demo", "panel")->json->Find("type")->StringOrEmpty() == "label");
+        CHECK(original->json->Find("type")->StringOrEmpty() == "panel");
+    }
+
     std::ofstream(dir / "base/deep.json") << R"({
         "namespace":"fusion",
         "panel":{"type":"panel","alpha":0.8,"offset":[2,4],

@@ -87,7 +87,7 @@ class UiLibrary {
         size_t root = 0;
         uint64_t stamp = 0;
         std::string ns;
-        const json::Value* document = nullptr;
+        std::shared_ptr<const json::Value> document;
         bool replaceDefinitions = false;
     };
 
