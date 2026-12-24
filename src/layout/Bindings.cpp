@@ -109,7 +109,7 @@ const LNode* Evaluator::FindControl(const std::string& name, bool siblingOnly, b
         }
 
         const auto firstChild = queue.size();
-        const auto* childScope = activeChild(node);
+        const auto* childScope = scope ? activeChild(node) : nullptr;
         bool queuedActive = false;
         const auto append = [&](const LNode* child) {
             if (!child)
