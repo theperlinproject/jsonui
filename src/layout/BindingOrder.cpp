@@ -13,9 +13,10 @@ namespace {
 using Edges = std::vector<std::vector<std::size_t>>;
 constexpr auto ambiguous = static_cast<std::size_t>(-1);
 
-std::string Property(const json::Value& binding, const char* key) {
+const std::string& Property(const json::Value& binding, const char* key) {
+    static const json::Value missing;
     const auto* value = binding.Find(key);
-    return value ? value->StringOr("") : "";
+    return (value ? *value : missing).StringOrEmpty();
 }
 
 std::string SourceName(const json::Value& binding) {
@@ -44,7 +45,7 @@ bool IsView(const json::Value& binding) {
 bool Gated(const json::Value& binding) {
     if (IsView(binding) || Property(binding, "binding_type") == "collection_details")
         return false;
-    const auto condition = Property(binding, "binding_condition");
+    const auto& condition = Property(binding, "binding_condition");
     return condition == "visible" || condition == "always_when_visible" || condition == "visibility_changed";
 }
 
@@ -86,39 +87,46 @@ void Add(Edges& edges, std::size_t target, std::size_t source) {
         edges[target].push_back(source);
 }
 
-void Index(std::unordered_map<std::string, std::size_t>& index, const std::string& name, std::size_t i) {
+void Index(std::unordered_map<std::string_view, std::size_t>& index, std::string_view name, std::size_t i) {
     const auto [it, inserted] = index.try_emplace(name, i);
     if (!inserted && it->second != i)
         it->second = ambiguous;
 }
 
-void CollectReferences(const Node& node, std::unordered_set<std::string>& references, bool branchRoot) {
+ViewReferences OwnReferences(const Node& node) {
+    ViewReferences references;
     for (const auto& binding : node.bindings) {
-        const bool sibling = Flag(binding, "resolve_sibling_scope");
-        if (!IsView(binding) || (sibling ? !branchRoot : Flag(binding, "resolve_ancestor_scope")))
+        if (!IsView(binding))
             continue;
-        const auto source = SourceName(binding);
-        if (!source.empty())
-            references.insert(source);
+        const bool sibling = Flag(binding, "resolve_sibling_scope");
+        if (!sibling && Flag(binding, "resolve_ancestor_scope"))
+            continue;
+        if (auto source = SourceName(binding); !source.empty())
+            (sibling ? references.siblings : references.anywhere).insert(std::move(source));
     }
-    for (const auto& child : node.children)
-        CollectReferences(*child, references, false);
-}
+    return references;
 }
 
-std::vector<std::size_t> ChildBindingOrder(const Node& node) {
+// Moves what a child's branch looks up in the whole tree to the branch of its parent.
+void Lift(ViewReferences& into, ViewReferences& child) {
+    if (into.anywhere.size() < child.anywhere.size())
+        into.anywhere.swap(child.anywhere);
+    into.anywhere.merge(child.anywhere);
+}
+
+ViewReferences CollectReferences(const Node& node) {
+    auto references = OwnReferences(node);
+    for (const auto& child : node.children) {
+        auto below = CollectReferences(*child);
+        Lift(references, below);
+    }
+    return references;
+}
+
+std::vector<std::size_t> OrderChildren(const Node& node, const std::vector<ViewReferences>& references) {
     const auto count = node.children.size();
     if (count < 2)
         return {};
-    std::vector<std::unordered_set<std::string>> references(count);
-    bool hasReferences = false;
-    for (std::size_t i = 0; i < count; ++i) {
-        CollectReferences(*node.children[i], references[i], true);
-        hasReferences |= !references[i].empty();
-    }
-    if (!hasReferences)
-        return {};
-
     struct Sources {
         std::vector<std::size_t> branches;
         bool certain = false;
@@ -130,46 +138,89 @@ std::vector<std::size_t> ChildBindingOrder(const Node& node) {
         bool canBeIgnored;
     };
 
-    std::unordered_map<std::string, Sources> sources;
-    sources[node.name].certain = true;
+    std::unordered_map<std::string_view, Sources> sources;
+    for (const auto& branch : references) {
+        for (const auto& name : branch.siblings)
+            sources.try_emplace(name);
+        for (const auto& name : branch.anywhere)
+            sources.try_emplace(name);
+    }
+    auto uncertain = sources.size();
+    if (const auto own = sources.find(node.name); own != sources.end()) {
+        own->second.certain = true;
+        --uncertain;
+    }
+    if (!uncertain)
+        return {};
     std::vector<Candidate> queue;
     for (std::size_t i = 0; i < count; ++i)
         queue.push_back({node.children[i].get(), i, false});
-    for (std::size_t i = 0; i < queue.size(); ++i) {
+    for (std::size_t i = 0; i < queue.size() && uncertain; ++i) {
         const auto [candidate, branch, ancestorCanBeIgnored] = queue[i];
+        const auto source = sources.find(candidate->name);
+        if (source == sources.end() && candidate->children.empty())
+            continue;
         const bool canBeIgnored = ancestorCanBeIgnored || candidate->props.Find("ignored");
-        auto& possible = sources[candidate->name];
-        if (!possible.certain) {
-            possible.branches.push_back(branch);
-            possible.certain = !canBeIgnored;
+        if (source != sources.end() && !source->second.certain) {
+            source->second.branches.push_back(branch);
+            source->second.certain = !canBeIgnored;
+            uncertain -= !canBeIgnored;
         }
         for (const auto& child : candidate->children)
             queue.push_back({child.get(), branch, canBeIgnored});
     }
     Edges edges(count);
     for (std::size_t i = 0; i < count; ++i)
-        for (const auto& name : references[i])
-            if (const auto source = sources.find(name); source != sources.end())
-                for (const auto branch : source->second.branches)
+        for (const auto* names : {&references[i].siblings, &references[i].anywhere})
+            for (const auto& name : *names)
+                for (const auto branch : sources.at(name).branches)
                     Add(edges, i, branch);
     return Sort(edges);
+}
+}
+
+std::vector<std::size_t> ChildBindingOrder(const Node& node) {
+    if (node.children.size() < 2)
+        return {};
+    std::vector<ViewReferences> references;
+    references.reserve(node.children.size());
+    for (const auto& child : node.children)
+        references.push_back(CollectReferences(*child));
+    return OrderChildren(node, references);
+}
+
+std::vector<std::size_t> ChildBindingOrder(const Node& node, BranchReferences& branches) {
+    std::vector<ViewReferences> references(node.children.size());
+    for (std::size_t i = 0; i < references.size(); ++i)
+        if (auto kept = branches.extract(node.children[i].get()); !kept.empty())
+            references[i] = std::move(kept.mapped());
+    auto order = OrderChildren(node, references);
+    auto own = OwnReferences(node);
+    for (auto& child : references)
+        Lift(own, child);
+    // Controls that were dropped leave their entry behind: replace one at the same address.
+    if (own.siblings.empty() && own.anywhere.empty())
+        branches.erase(&node);
+    else
+        branches.insert_or_assign(&node, std::move(own));
+    return order;
 }
 
 std::vector<std::size_t> PropertyBindingOrder(const Node& node) {
     const auto count = node.bindings.size();
-    if (count < 2)
+    if (count < 2 || std::ranges::none_of(node.bindings, IsView))
         return {};
-    std::unordered_map<std::string, std::size_t> producers;
+    std::unordered_map<std::string_view, std::size_t> producers;
     for (std::size_t i = 0; i < count; ++i) {
         const auto& binding = node.bindings[i];
-        const auto type = Property(binding, "binding_type");
+        const auto& type = Property(binding, "binding_type");
         if (type == "none" || type == "collection_details")
             continue;
-        auto target = IsView(binding) ? Property(binding, "target_property_name")
-                                      : Property(binding, "binding_name_override");
+        std::string_view target =
+            Property(binding, IsView(binding) ? "target_property_name" : "binding_name_override");
         if (target.empty() && !IsView(binding))
             target = Property(binding, "binding_name");
-        if (target.starts_with('#') && target.find_first_of(" ()\t") == std::string::npos)
+        if (target.starts_with('#') && target.find_first_of(" ()\t") == std::string_view::npos)
             Index(producers, target, i);
     }
     Edges edges(count);

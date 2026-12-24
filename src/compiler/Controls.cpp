@@ -728,7 +728,7 @@ class Builder {
             node->children.clear();
             break;
         }
-        node->childBindingOrder = layout::ChildBindingOrder(*node);
+        node->childBindingOrder = layout::ChildBindingOrder(*node, branchReferences);
         node->propertyBindingOrder = layout::PropertyBindingOrder(*node);
         node->hasBindingPlan = true;
         return node;
@@ -741,6 +741,7 @@ class Builder {
     bool deferFactories;
     const Vars* screenBindings;
     std::string templateNamespace;
+    layout::BranchReferences branchReferences;
 
     bool EvaluateScreenCondition(const std::string& expression, json::Value& result) const {
         if (!screenBindings)
