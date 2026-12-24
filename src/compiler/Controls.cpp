@@ -10,6 +10,7 @@
 #include <cmath>
 #include <deque>
 #include <optional>
+#include <span>
 #include <utility>
 
 namespace jsonui::engine {
@@ -119,25 +120,51 @@ class Scope {
     Scope(const Scope&) = delete;
     Scope& operator=(const Scope&) = delete;
 
-    const json::Value* Find(std::string_view name) const {
-        const detail::hashed_view key(name); // hashed once for the whole chain
-        for (const Scope* s = this; s; s = s->parent_) {
-            if (const auto it = s->own_.find(key); it != s->own_.end())
-                return &it->second;
-            if (s->base_)
-                if (const auto it = s->base_->find(std::string(name)); it != s->base_->end())
-                    return &it->second;
-        }
-        return nullptr;
+    const json::Value* Find(const std::string& name) const {
+        return Lookup(name).value;
     }
-    bool Contains(std::string_view name) const {
-        return Find(name) != nullptr;
+
+    // Set by an assignment that was not a "|default" one, or passed in by the caller.
+    bool IsExplicit(const std::string& name) const {
+        const auto found = Lookup(name);
+        return found.value && !found.isDefault;
     }
-    void Set(const std::string& name, json::Value value) {
-        own_.insert_or_assign(name, std::move(value));
+
+    // The value must outlive the scope.
+    void Refer(const std::string& name, const json::Value& value, bool isDefault) {
+        auto& variable = own_[name];
+        variable.value = &value;
+        variable.isDefault = isDefault;
+    }
+
+    void Set(const std::string& name, json::Value value, bool isDefault) {
+        auto& variable = own_[name];
+        variable.owned = std::move(value);
+        variable.value = &variable.owned;
+        variable.isDefault = isDefault;
     }
 
   private:
+    struct Found {
+        const json::Value* value = nullptr;
+        bool isDefault = false;
+    };
+
+    struct Variable : Found {
+        json::Value owned;
+    };
+
+    Found Lookup(const std::string& name) const {
+        const detail::hashed_view key(name); // hashed once for the whole chain
+        for (const Scope* s = this; s; s = s->parent_) {
+            if (const auto it = s->own_.find(key); it != s->own_.end())
+                return it->second;
+            if (s->base_)
+                if (const auto it = s->base_->find(name); it != s->base_->end())
+                    return {&it->second};
+        }
+        return {};
+    }
     struct Hash {
         using is_transparent = void;
         std::size_t operator()(std::string_view v) const noexcept {
@@ -147,7 +174,8 @@ class Scope {
             return v.hash;
         }
     };
-    std::unordered_map<std::string, json::Value, Hash, detail::hashed_view_equal> own_;
+
+    std::unordered_map<std::string, Variable, Hash, detail::hashed_view_equal> own_;
     const Vars* base_ = nullptr;
     const Scope* parent_ = nullptr;
 };
@@ -212,6 +240,7 @@ json::Value SubstituteImpl(const json::Value& value, const Vs& vars,
         }
         const bool expression = IsExpression(s);
         std::string out;
+        out.reserve(s.size());
         for (size_t i = 0; i < s.size();) {
             if (expression && (s[i] == '\'' || s[i] == '"')) {
                 const char quote = s[i];
@@ -227,7 +256,10 @@ json::Value SubstituteImpl(const json::Value& value, const Vs& vars,
                 continue;
             }
             if (s[i] != '$') {
-                out += s[i++];
+                const auto start = i++;
+                while (i < s.size() && s[i] != '$' && !(expression && (s[i] == '\'' || s[i] == '"')))
+                    ++i;
+                out.append(s, start, i - start);
                 continue;
             }
             size_t j = i + 1;
@@ -254,7 +286,7 @@ json::Value SubstituteImpl(const json::Value& value, const Vs& vars,
             }
             i = j;
         }
-        return json::Value(out);
+        return json::Value(std::move(out));
     }
     case json::Value::Type::Array: {
         json::Value out = json::Value::MakeArray();
@@ -265,6 +297,7 @@ json::Value SubstituteImpl(const json::Value& value, const Vs& vars,
     }
     case json::Value::Type::Object: {
         json::Value out = json::Value::MakeObject();
+        out.As<json::Value::Object>().reserve(value.ObjectOrEmpty().size());
         for (const auto& member : value.ObjectOrEmpty()) {
             if (!member.first.empty() && member.first[0] == '$') {
                 out.As<json::Value::Object>().emplace_back(member.first, member.second);
@@ -300,15 +333,9 @@ json::Value Substitute(const json::Value& value, const VarLookup& lookup) {
 }
 
 namespace {
-struct Layer {
-    const json::Value* json;
-    std::string ns;
-};
-
 struct ChildEntry {
-    std::string key;
+    const std::string* key;
     const json::Value* value;
-    std::string ns;
 };
 
 class Builder {
@@ -353,20 +380,20 @@ class Builder {
         if (!ref.empty() && ref[0] == '@')
             ref.erase(0, 1);
 
-        std::vector<Layer> layers;
+        std::vector<const json::Value*> layers;
         if (!ref.empty()) {
-            std::unordered_set<std::string> visited;
+            std::vector<const UiLibrary::Def*> visited;
             ResolveChain(ref, ns, layers, 0, parentVars, visited);
             if (layers.empty() && !overrides.Find("type"))
                 return nullptr;
         }
-        layers.push_back({&overrides, ns});
+        layers.push_back(&overrides);
 
         std::unordered_map<std::string, std::vector<std::pair<std::string, const json::Value*>>> childPatches;
         const auto routePatch = [&](const std::string& rel, const json::Value* patch) {
             const size_t slash = rel.find('/');
             if (slash == std::string::npos) {
-                layers.push_back({patch, ns});
+                layers.push_back(patch);
                 return;
             }
             childPatches[rel.substr(0, slash)].emplace_back(rel.substr(slash + 1), patch);
@@ -414,17 +441,20 @@ class Builder {
         };
         std::unordered_set<std::string> chainDefaults;
         std::vector<json::Value> runtimeConditions;
-        for (const Layer& layer : layers) {
-            if (!layer.json->IsObject())
+        std::size_t propCount = 0;
+        for (const json::Value* layer : layers) {
+            if (!layer->IsObject())
                 continue;
-            for (const auto& member : layer.json->ObjectOrEmpty()) {
+            propCount += layer->ObjectOrEmpty().size();
+            for (const auto& member : layer->ObjectOrEmpty()) {
                 if (member.first.empty() || member.first[0] != '$')
                     continue;
                 AssignVariable(writable(), member.first, member.second, &chainDefaults);
             }
-            if (const json::Value* conditional = layer.json->Find("variables")) {
-                const auto entries =
-                    conditional->IsObject() ? json::Value::Array{*conditional} : conditional->ArrayOrEmpty();
+            if (const json::Value* conditional = layer->Find("variables")) {
+                const auto entries = conditional->IsObject()
+                                         ? std::span<const json::Value>(conditional, 1)
+                                         : std::span<const json::Value>(conditional->ArrayOrEmpty());
                 for (const json::Value& entry : entries) {
                     if (!entry.IsObject())
                         continue;
@@ -466,13 +496,14 @@ class Builder {
         const Scope& vars = ownVars ? *ownVars : parentVars;
 
         std::vector<std::pair<const std::string*, const json::Value*>> propRefs;
+        propRefs.reserve(propCount);
         std::vector<const json::Value*> bindingList;
         std::vector<ChildEntry> childList;
         std::deque<json::Value> substitutedLists;
-        for (const Layer& layer : layers) {
-            if (!layer.json->IsObject())
+        for (const json::Value* layer : layers) {
+            if (!layer->IsObject())
                 continue;
-            for (const auto& member : layer.json->ObjectOrEmpty()) {
+            for (const auto& member : layer->ObjectOrEmpty()) {
                 const std::string& k = member.first;
                 if (k.empty() || k[0] == '$' || k == "variables" || k == "modifications" || k == "namespace")
                     continue;
@@ -482,12 +513,10 @@ class Builder {
 
                     if (member.second.IsString() && !member.second.StringOrEmpty().empty() &&
                         member.second.StringOrEmpty()[0] == '$')
-                        MergeChildren(childList,
-                                      substitutedLists.emplace_back(
-                                          Sub(member.second, vars, &report.unresolvedVariables)),
-                                      layer.ns);
+                        MergeChildren(childList, substitutedLists.emplace_back(
+                                                     Sub(member.second, vars, &report.unresolvedVariables)));
                     else
-                        MergeChildren(childList, member.second, layer.ns);
+                        MergeChildren(childList, member.second);
                 } else if (k == "bindings") {
 
                     bindingList.clear();
@@ -584,6 +613,8 @@ class Builder {
         if (auto* states = node->props.Find("state_controls"))
             *states = node->type == "selection_wheel" ? WheelStates(*states, vars)
                                                       : Sub(*states, vars, &report.unresolvedVariables);
+        node->bindings.reserve(bindingList.size());
+        node->bindingSignatures.reserve(bindingList.size());
         for (const json::Value* b : bindingList) {
             node->bindings.push_back(Sub(*b, vars, &report.unresolvedVariables));
             node->bindingSignatures.push_back(node->bindings.back().Dump());
@@ -600,12 +631,13 @@ class Builder {
             }
         }
 
+        node->children.reserve(childList.size());
         for (const ChildEntry& entry : childList) {
             std::vector<std::pair<std::string, const json::Value*>> childPending;
             if (!childPatches.empty())
-                if (const auto it = childPatches.find(SplitName(entry.key)); it != childPatches.end())
+                if (const auto it = childPatches.find(SplitName(*entry.key)); it != childPatches.end())
                     childPending = it->second;
-            auto child = Build(entry.key, *entry.value, ownNs, vars, node->path, depth + 1,
+            auto child = Build(*entry.key, *entry.value, ownNs, vars, node->path, depth + 1,
                                childPending.empty() ? nullptr : &childPending);
             if (child)
                 node->children.push_back(std::move(child));
@@ -613,7 +645,7 @@ class Builder {
 
         for (const auto& entry : childPatches) {
             const bool listed = std::ranges::any_of(childList, [&](const ChildEntry& e) {
-                return SplitName(e.key) == entry.first;
+                return SplitName(*e.key) == entry.first;
             });
             if (listed || entry.second.front().second == nullptr)
                 continue;
@@ -732,42 +764,29 @@ class Builder {
         return SubstituteImpl(value, VarScope{vars, &globals}, unresolved, 0);
     }
 
-    static std::string DefaultMark(const std::string& name) {
-        return std::string("\x01") + "default:" + name;
-    }
-
     void AssignVariable(Scope& vars, const std::string& rawName, const json::Value& value,
                         std::unordered_set<std::string>* chainDefaults = nullptr) {
-        std::string name = rawName;
-        bool onlyDefault = false;
-        const size_t bar = name.find('|');
-        if (bar != std::string::npos) {
-            onlyDefault = name.substr(bar + 1) == "default";
-            name = name.substr(0, bar);
-        }
+        const size_t bar = rawName.find('|');
+        const bool onlyDefault =
+            bar != std::string::npos && std::string_view(rawName).substr(bar + 1) == "default";
+        const std::string stripped = rawName.substr(0, bar == std::string::npos ? 0 : bar);
+        const std::string& name = bar == std::string::npos ? rawName : stripped;
         if (onlyDefault) {
-            const auto* mark = vars.Find(DefaultMark(name));
-            const bool explicitValue = vars.Contains(name) && !(mark && mark->BoolOr(false));
-            if ((explicitValue || globals.contains(name)) && !(chainDefaults && chainDefaults->count(name)))
+            if ((vars.IsExplicit(name) || globals.contains(name)) &&
+                !(chainDefaults && chainDefaults->contains(name)))
                 return;
             if (chainDefaults)
                 chainDefaults->insert(name);
-            vars.Set(DefaultMark(name), json::Value(true));
-        } else {
-            if (chainDefaults)
-                chainDefaults->erase(name);
-            // A later explicit value clears an inherited default mark (shadowed, not erased).
-            if (const auto* mark = vars.Find(DefaultMark(name)); mark && mark->BoolOr(false))
-                vars.Set(DefaultMark(name), json::Value(false));
+        } else if (chainDefaults && !chainDefaults->empty()) {
+            chainDefaults->erase(name);
         }
-        if (value.IsString() && value.StringOrEmpty().contains('$')) {
-            vars.Set(name, Sub(value, vars, nullptr));
-            return;
-        }
-        vars.Set(name, value);
+        if (value.IsString() && value.StringOrEmpty().contains('$'))
+            vars.Set(name, Sub(value, vars, nullptr), onlyDefault);
+        else
+            vars.Refer(name, value, onlyDefault);
     }
 
-    void MergeChildren(std::vector<ChildEntry>& list, const json::Value& controls, const std::string& ns) {
+    void MergeChildren(std::vector<ChildEntry>& list, const json::Value& controls) {
         if (!controls.IsArray())
             return;
         for (const json::Value& element : controls.ArrayOrEmpty()) {
@@ -775,7 +794,7 @@ class Builder {
                 continue;
             for (const auto& member : element.ObjectOrEmpty()) {
 
-                list.push_back({member.first, &member.second, ns});
+                list.push_back({&member.first, &member.second});
             }
         }
     }
@@ -834,8 +853,9 @@ class Builder {
         return Build(key, json::Value::MakeObject(), ns, vars, parentPath, depth, nullptr, true);
     }
 
-    void ResolveChain(const std::string& ref, const std::string& currentNs, std::vector<Layer>& out,
-                      int depth, const Scope& vars, std::unordered_set<std::string>& visited) {
+    void ResolveChain(const std::string& ref, const std::string& currentNs,
+                      std::vector<const json::Value*>& out, int depth, const Scope& vars,
+                      std::vector<const UiLibrary::Def*>& visited) {
         if (depth > 64) {
             report.missingControls.insert("inheritance depth limit: " + ref);
             return;
@@ -853,12 +873,13 @@ class Builder {
             report.missingControls.insert(ns + "." + name);
             return;
         }
-        if (!visited.insert(def->ns + "." + name).second) {
+        if (std::ranges::find(visited, def) != visited.end()) {
             report.missingControls.insert("cyclic inheritance: " + def->ns + "." + name);
             return;
         }
+        visited.push_back(def);
         if (def->resolvedJson) {
-            out.push_back({def->resolvedJson, def->ns});
+            out.push_back(def->resolvedJson);
             return;
         }
         std::string parent;
@@ -876,7 +897,7 @@ class Builder {
             if (!parent.empty() && !parent.contains('$'))
                 ResolveChain(parent, def->ns, out, depth + 1, vars, visited);
         }
-        out.push_back({def->json, def->ns});
+        out.push_back(def->json);
     }
 };
 }

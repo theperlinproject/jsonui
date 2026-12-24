@@ -5,7 +5,15 @@
 namespace jsonui::json {
 inline void AppendEscaped(std::string& out, std::string_view text) {
     constexpr char kHex[] = "0123456789abcdef";
-    for (const char c : text) {
+    for (std::size_t at = 0; at < text.size(); ++at) {
+        const auto start = at;
+        while (at < text.size() && static_cast<unsigned char>(text[at]) >= 0x20 && text[at] != '"' &&
+               text[at] != '\\')
+            ++at;
+        out.append(text.data() + start, at - start);
+        if (at == text.size())
+            break;
+        const char c = text[at];
         switch (c) {
         case '"':
             out += "\\\"";
@@ -23,13 +31,9 @@ inline void AppendEscaped(std::string& out, std::string_view text) {
             out += "\\t";
             break;
         default:
-            if (static_cast<unsigned char>(c) < 0x20) {
-                out += "\\u00";
-                out += kHex[(c >> 4) & 0xF];
-                out += kHex[c & 0xF];
-            } else {
-                out += c;
-            }
+            out += "\\u00";
+            out += kHex[(c >> 4) & 0xF];
+            out += kHex[c & 0xF];
         }
     }
 }
