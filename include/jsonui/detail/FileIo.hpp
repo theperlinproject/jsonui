@@ -26,13 +26,19 @@ template <class Container> inline void ReadRest(std::istream& in, Container& out
     out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
 
-inline bool Read(const std::filesystem::path& path, std::string& out) {
+inline constexpr uintmax_t max_file_bytes = 16u * 1024u * 1024u;
+
+inline bool Readable(const std::filesystem::path& path) {
     std::error_code ec;
-    if (std::filesystem::is_directory(path, ec))
+    const std::filesystem::directory_entry entry(path, ec);
+    if (entry.is_directory(ec))
         return false;
-    constexpr uintmax_t max_file_bytes = 16u * 1024u * 1024u;
-    const auto size = std::filesystem::file_size(path, ec);
-    if (ec || size > max_file_bytes)
+    const auto size = entry.file_size(ec);
+    return !ec && size <= max_file_bytes;
+}
+
+inline bool Read(const std::filesystem::path& path, std::string& out) {
+    if (!Readable(path))
         return false;
     std::ifstream in(path, std::ios::binary);
     if (!in)
@@ -48,12 +54,7 @@ inline std::string Read(const std::filesystem::path& path) {
 }
 
 inline bool ReadBytes(const std::filesystem::path& path, std::vector<uint8_t>& out) {
-    std::error_code ec;
-    if (std::filesystem::is_directory(path, ec))
-        return false;
-    constexpr uintmax_t max_file_bytes = 16u * 1024u * 1024u;
-    const auto size = std::filesystem::file_size(path, ec);
-    if (ec || size > max_file_bytes)
+    if (!Readable(path))
         return false;
     std::ifstream in(path, std::ios::binary);
     if (!in)

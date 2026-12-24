@@ -333,10 +333,11 @@ json::Value* FindNestedControl(json::Value& control, std::string_view path) {
 
 uint64_t UiLibrary::Stamp(const std::string& path) {
     std::error_code ec;
-    const auto time = fs::last_write_time(path, ec);
+    const fs::directory_entry entry(path, ec);
+    const auto time = entry.last_write_time(ec);
     if (ec)
         return 0;
-    const uint64_t size = static_cast<uint64_t>(fs::file_size(path, ec));
+    const uint64_t size = static_cast<uint64_t>(entry.file_size(ec));
     return static_cast<uint64_t>(time.time_since_epoch().count()) * 1315423911ull ^ size;
 }
 
@@ -393,17 +394,23 @@ bool UiLibrary::Scan() {
         };
         watched.push_back(ui.string());
         std::vector<std::string> found;
+        std::unordered_set<std::string> links;
         if (fs::is_directory(ui, ec)) {
             for (fs::recursive_directory_iterator it(ui, fs::directory_options::skip_permission_denied, ec),
                  end;
                  !ec && it != end; it.increment(ec)) {
                 if (it->is_regular_file(ec) && it->path().extension() == ".json") {
-                    // The iterator already yields descendants of root. Only links need
-                    // canonical relative resolution. The read still checks containment.
-                    const auto rel = (it->is_symlink(ec) ? fs::relative(it->path(), root, ec)
-                                                         : it->path().lexically_relative(root)).generic_string();
-                    if (!ec)
-                        found.push_back(rel);
+                    // The iterator already yields descendants of ui. Only links need
+                    // canonical relative resolution and their own containment check.
+                    const bool link = it->is_symlink(ec);
+                    const auto rel =
+                        (link ? fs::relative(it->path(), root, ec) : it->path().lexically_relative(root))
+                            .generic_string();
+                    if (ec)
+                        continue;
+                    if (link)
+                        links.insert(rel);
+                    found.push_back(rel);
                 }
             }
         }
@@ -472,8 +479,14 @@ bool UiLibrary::Scan() {
         };
         const auto defs = ui / "_ui_defs.json";
         const auto global = ui / "_global_variables.json";
+        const bool uiWithinPack = withinPack(ui);
+        const auto plainFile = [&](const std::string& relative) {
+            return uiWithinPack && loose.contains(relative) && !links.contains(relative);
+        };
         const auto read = [&](const std::string& relative, std::string& out, bool checked = false) {
             const auto path = root / relative;
+            if (checked && loose.contains(relative))
+                return file::Read(path, out);
             std::error_code fileError;
             if (fs::is_regular_file(path, fileError))
                 return (checked || withinPack(path)) && file::Read(path, out);
@@ -504,6 +517,8 @@ bool UiLibrary::Scan() {
             if (ordered.insert(path).second)
                 order.push_back(path);
         };
+        const auto foldedDefs = FoldAscii(defs.generic_string()),
+                   foldedGlobal = FoldAscii(global.generic_string());
         const auto manifestPath = packRoots ? resolve("ui/_ui_defs.json") : std::nullopt;
         if (packRoots) {
             for (const auto& rel : registered)
@@ -550,10 +565,10 @@ bool UiLibrary::Scan() {
             if (!actual || !processed.insert(*actual).second)
                 continue;
             const auto path = root / *actual;
-            if (FoldAscii(path.generic_string()) == FoldAscii(defs.generic_string()) ||
-                FoldAscii(path.generic_string()) == FoldAscii(global.generic_string()))
+            if (const auto folded = FoldAscii(path.generic_string());
+                folded == foldedDefs || folded == foldedGlobal)
                 continue;
-            if (!withinPack(path)) {
+            if (!plainFile(*actual) && !withinPack(path)) {
                 problems.push_back(path.string() + ": path escapes resource pack");
                 continue;
             }
