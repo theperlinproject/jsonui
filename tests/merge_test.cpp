@@ -1,4 +1,5 @@
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -21,6 +22,19 @@ int main() {
         CHECK(jsonui::json::Value::ParseFirst("// pack\n{\"a\":1}{}", value, error) && value.Find("a"));
         CHECK(!jsonui::json::Value::Parse("{\"a\":1}{}", value, error));
         CHECK(!jsonui::json::Value::ParseFirst("{\"a\":", value, error));
+
+        const auto number = [&](const char* text) {
+            return jsonui::json::Value::Parse(text, value, error) ? value.NumberOr(-1) : -1;
+        };
+        CHECK(number("0.1") == 0.1 && number("+1234.56789") == 1234.56789 && number(".5") == .5);
+        CHECK(number("0.30000000000000004") == 0.30000000000000004 && number("2.5e-3") == 2.5e-3);
+        CHECK(number("7.") == 7 && value.IsReal() && number("7") == 7 && value.IsInteger());
+        CHECK(number("-0.0") == 0 && std::signbit(value.NumberOr()) && number("+-5") == -5);
+        CHECK(!jsonui::json::Value::Parse("1.2.3", value, error) && error == "bad number at line 1 column 6");
+        CHECK(!jsonui::json::Value::Parse("-", value, error) && !jsonui::json::Value::Parse(".", value, error));
+        CHECK(jsonui::json::Value::Parse(R"(["","a long text \"quoted\" twice \u00e9",[],{}])", value, error));
+        CHECK(value.ArrayOrEmpty()[1].StringOrEmpty() == "a long text \"quoted\" twice \xc3\xa9");
+        CHECK(value.Dump() == "[\"\",\"a long text \\\"quoted\\\" twice \xc3\xa9\",[],{}]");
     }
     auto dir =
         fs::temp_directory_path() /

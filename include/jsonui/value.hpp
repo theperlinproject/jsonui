@@ -205,6 +205,7 @@ class Value {
     std::string Dump(int indent = -1) const;
 
   private:
+    friend struct Parser;
     using Storage = std::variant<std::monostate, bool, double, std::string, Array, Object, std::int64_t,
                                  std::uint64_t>;
     Storage storage_;

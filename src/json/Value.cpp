@@ -1,11 +1,15 @@
 #include "jsonui/value.hpp"
 #include "jsonui/detail/JsonText.hpp"
 
-#include <cctype>
+#include <algorithm>
+#include <array>
+#include <bit>
 #include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <iterator>
 #include <system_error>
 
 namespace jsonui::json {
@@ -105,11 +109,52 @@ void AppendUtf8(std::string& out, char32_t cp) {
     }
 }
 
+constexpr std::uint64_t everyByte = 0x0101010101010101ull;
+
+std::uint64_t ReadWord(const char* at) {
+    std::uint64_t word;
+    std::memcpy(&word, at, sizeof(word));
+    return word;
+}
+
+constexpr std::uint64_t ZeroBytes(std::uint64_t word) {
+    return (word - everyByte) & ~word & (everyByte << 7);
+}
+
+std::size_t FindQuoteOrEscape(std::string_view text, std::size_t at) {
+    for (; at + 8 <= text.size(); at += 8) {
+        const auto word = ReadWord(text.data() + at);
+        const auto found = ZeroBytes(word ^ everyByte * '"') | ZeroBytes(word ^ everyByte * '\\');
+        if (!found)
+            continue;
+        if constexpr (std::endian::native == std::endian::little)
+            return at + static_cast<std::size_t>(std::countr_zero(found)) / 8;
+        break;
+    }
+    while (at < text.size() && text[at] != '"' && text[at] != '\\')
+        ++at;
+    return at;
+}
+
+bool IsNumberChar(char c) {
+    return (c >= '0' && c <= '9') || c == '.' || c == 'e' || c == 'E' || c == '-' || c == '+';
+}
+}
+
 struct Parser {
     std::string_view text;
     size_t pos = 0;
     std::string error;
     int depth = 0;
+
+    // Containers grow in one of these and are then stored at their exact size.
+    template <class Container> struct Spares {
+        std::array<Container, 8> items;
+        std::size_t count = 0;
+    };
+
+    Spares<Value::Object> objects;
+    Spares<Value::Array> arrays;
 
     bool Fail(const char* message) {
         if (error.empty()) {
@@ -130,13 +175,15 @@ struct Parser {
     void SkipSpace() {
         while (pos < text.size()) {
             const char c = text[pos];
-            if (static_cast<unsigned char>(c) <= ' ' &&
-                (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v')) {
+            if (c == ' ' || (c >= '\t' && c <= '\r')) {
                 pos++;
-            } else if (c == '/' && pos + 1 < text.size() && text[pos + 1] == '/') {
-                while (pos < text.size() && text[pos] != '\n')
-                    pos++;
-            } else if (c == '/' && pos + 1 < text.size() && text[pos + 1] == '*') {
+                while (pos + 8 <= text.size() && ReadWord(text.data() + pos) == everyByte * ' ')
+                    pos += 8;
+            } else if (c != '/' || pos + 1 >= text.size()) {
+                break;
+            } else if (text[pos + 1] == '/') {
+                pos = std::min(text.find('\n', pos), text.size());
+            } else if (text[pos + 1] == '*') {
                 const size_t end = text.find("*/", pos + 2);
                 if (end == std::string_view::npos) {
                     Fail("unterminated block comment");
@@ -154,16 +201,10 @@ struct Parser {
         if (pos >= text.size() || text[pos] != '"')
             return Fail("expected a string");
         pos++;
-        out.clear();
+        const auto first = FindQuoteOrEscape(text, pos);
+        out = std::string(text.data() + pos, first - pos);
+        pos = first;
         while (pos < text.size()) {
-            // Copy the run up to the next quote or escape in one step.
-            std::size_t run = pos;
-            while (run < text.size() && text[run] != '"' && text[run] != '\\')
-                ++run;
-            out.append(text.data() + pos, run - pos);
-            pos = run;
-            if (pos >= text.size())
-                break;
             const char c = text[pos++];
             if (c == '"')
                 return true;
@@ -224,6 +265,9 @@ struct Parser {
                 out += e;
                 break;
             }
+            const auto run = FindQuoteOrEscape(text, pos);
+            out.append(text.data() + pos, run - pos);
+            pos = run;
         }
         return Fail("unterminated string");
     }
@@ -239,87 +283,140 @@ struct Parser {
         return ok;
     }
 
+    template <class Container> static Container Take(Spares<Container>& spares) {
+        return spares.count ? std::move(spares.items[--spares.count]) : Container();
+    }
+
+    template <class Container> static void Store(Value& out, Container& items, Spares<Container>& spares) {
+        if (items.size() == items.capacity()) {
+            out.storage_ = std::move(items);
+            return;
+        }
+        out.storage_.template emplace<Container>(std::make_move_iterator(items.begin()),
+                                                 std::make_move_iterator(items.end()));
+        if (spares.count < spares.items.size()) {
+            items.clear();
+            spares.items[spares.count++] = std::move(items);
+        }
+    }
+
+    bool ParseObject(Value& out) {
+        auto members = Take(objects);
+        for (;;) {
+            SkipSpace();
+            if (pos >= text.size())
+                return Fail("unterminated object");
+            if (text[pos] == '}') {
+                pos++;
+                Store(out, members, objects);
+                return true;
+            }
+            auto& [key, value] = members.emplace_back();
+            if (!ParseString(key))
+                return false;
+            SkipSpace();
+            if (pos >= text.size() || text[pos] != ':')
+                return Fail("expected ':'");
+            pos++;
+            if (!ParseValue(value))
+                return false;
+            SkipSpace();
+            if (pos >= text.size() || (text[pos] != ',' && text[pos] != '}'))
+                return Fail("expected ',' or '}'");
+            if (text[pos] == ',')
+                pos++;
+        }
+    }
+
+    bool ParseArray(Value& out) {
+        auto items = Take(arrays);
+        for (;;) {
+            SkipSpace();
+            if (pos >= text.size())
+                return Fail("unterminated array");
+            if (text[pos] == ']') {
+                pos++;
+                Store(out, items, arrays);
+                return true;
+            }
+            if (!ParseValue(items.emplace_back()))
+                return false;
+            SkipSpace();
+            if (pos >= text.size() || (text[pos] != ',' && text[pos] != ']'))
+                return Fail("expected ',' or ']'");
+            if (text[pos] == ',')
+                pos++;
+        }
+    }
+
+    // Digits with at most one point, short enough that one exact division gives the nearest double.
+    bool ParseShortNumber(Value& out) {
+        static constexpr double powers[] = {1e0, 1e1, 1e2,  1e3,  1e4,  1e5,  1e6,  1e7,
+                                            1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15};
+        size_t at = pos;
+        const bool negative = text[at] == '-';
+        if (negative || text[at] == '+')
+            at++;
+        std::int64_t digits = 0;
+        size_t count = 0, fraction = 0;
+        bool real = false;
+        for (; at < text.size(); ++at) {
+            const char c = text[at];
+            if (c >= '0' && c <= '9') {
+                digits = digits * 10 + (c - '0');
+                if (++count > 15)
+                    return false;
+                fraction += real;
+            } else if (c == '.' && !real) {
+                real = true;
+            } else if (IsNumberChar(c)) {
+                return false;
+            } else {
+                break;
+            }
+        }
+        if (!count)
+            return false;
+        pos = at;
+        if (real) {
+            const double magnitude = static_cast<double>(digits) / powers[fraction];
+            out.storage_ = negative ? -magnitude : magnitude;
+        } else {
+            out.storage_ = negative ? -digits : digits;
+        }
+        return true;
+    }
+
     bool ParseValueInner(Value& out) {
         const char c = text[pos];
         if (c == '{') {
             pos++;
-            out = Value::MakeObject();
-            for (;;) {
-                SkipSpace();
-                if (pos >= text.size())
-                    return Fail("unterminated object");
-                if (text[pos] == '}') {
-                    pos++;
-                    return true;
-                }
-                std::string key;
-                if (!ParseString(key))
-                    return false;
-                SkipSpace();
-                if (pos >= text.size() || text[pos] != ':')
-                    return Fail("expected ':'");
-                pos++;
-                Value value;
-                if (!ParseValue(value))
-                    return false;
-                out.As<Value::Object>().emplace_back(std::move(key), std::move(value));
-                SkipSpace();
-                if (pos >= text.size() || (text[pos] != ',' && text[pos] != '}'))
-                    return Fail("expected ',' or '}'");
-                if (text[pos] == ',')
-                    pos++;
-            }
+            return ParseObject(out);
         }
         if (c == '[') {
             pos++;
-            out = Value::MakeArray();
-            for (;;) {
-                SkipSpace();
-                if (pos >= text.size())
-                    return Fail("unterminated array");
-                if (text[pos] == ']') {
-                    pos++;
-                    return true;
-                }
-                Value value;
-                if (!ParseValue(value))
-                    return false;
-                out.Push(std::move(value));
-                SkipSpace();
-                if (pos >= text.size() || (text[pos] != ',' && text[pos] != ']'))
-                    return Fail("expected ',' or ']'");
-                if (text[pos] == ',')
-                    pos++;
-            }
+            return ParseArray(out);
         }
-        if (c == '"') {
-            std::string text;
-            if (!ParseString(text))
-                return false;
-            out = Value(std::move(text));
-            return true;
-        }
-        if (text.compare(pos, 4, "true") == 0) {
+        if (c == '"')
+            return ParseString(out.storage_.emplace<std::string>());
+        if (c == 't' && text.compare(pos, 4, "true") == 0) {
             pos += 4;
-            out = Value(true);
+            out.storage_ = true;
             return true;
         }
-        if (text.compare(pos, 5, "false") == 0) {
+        if (c == 'f' && text.compare(pos, 5, "false") == 0) {
             pos += 5;
-            out = Value(false);
+            out.storage_ = false;
             return true;
         }
-        if (text.compare(pos, 4, "null") == 0) {
+        if (c == 'n' && text.compare(pos, 4, "null") == 0) {
             pos += 4;
-            out = Value();
             return true;
         }
+        if (ParseShortNumber(out))
+            return true;
         const size_t start = pos;
-        if (text[pos] == '-' || text[pos] == '+')
-            pos++;
-        while (pos < text.size() &&
-               (std::isdigit(static_cast<unsigned char>(text[pos])) || text[pos] == '.' || text[pos] == 'e' ||
-                text[pos] == 'E' || text[pos] == '-' || text[pos] == '+'))
+        while (pos < text.size() && IsNumberChar(text[pos]))
             pos++;
         if (pos == start)
             return Fail("unexpected character");
@@ -351,6 +448,7 @@ struct Parser {
     }
 };
 
+namespace {
 void DumpString(std::string& out, const std::string& s) {
     out += '"';
     AppendEscaped(out, s);
