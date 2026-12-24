@@ -492,10 +492,6 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
             into.reusable = into.reusable && n->memo->reusable;
             into.escape = std::max(into.escape, ParentEscape(n->memo->escape));
             MergeViewSources(into, *n->memo, 1);
-            for (const auto& name : n->memo->viewNames)
-                if (std::ranges::find(into.viewNames, name) == into.viewNames.end())
-                    into.viewNames.push_back(name);
-            into.treeLookup = into.treeLookup || n->memo->treeLookup;
         }
         return nullptr;
     };

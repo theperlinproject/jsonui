@@ -50,6 +50,16 @@ void ResetLayout(LNode& n) {
     n.lines.clear();
 }
 
+// Appends what `into` does not have yet. The entries of `from` differ from each other already.
+template <class T> void AddMissing(std::vector<T>& into, const std::vector<T>& from) {
+    const auto known = into.size();
+    for (const auto& entry : from) {
+        const std::span before(into.data(), known);
+        if (std::ranges::find(before, entry) == before.end())
+            into.push_back(entry);
+    }
+}
+
 bool CanIndex(const UiServices& services) {
     return services.cacheHostReads && services.hostWidgetPresentation && !services.hostWidgetAnimationState &&
            !services.controlProperties && !services.controlOverrides &&
@@ -324,12 +334,8 @@ bool Evaluator::Requery(const EvalRead& read) const {
 }
 
 void Evaluator::MergeVarReads(NodeMemo& into, const NodeMemo& from) {
-    for (const auto& read : from.vars)
-        if (std::ranges::find(into.vars, read) == into.vars.end())
-            into.vars.push_back(read);
-    for (const auto& name : from.viewNames)
-        if (std::ranges::find(into.viewNames, name) == into.viewNames.end())
-            into.viewNames.push_back(name);
+    AddMissing(into.vars, from.vars);
+    AddMissing(into.viewNames, from.viewNames);
     into.treeLookup = into.treeLookup || from.treeLookup;
 }
 
