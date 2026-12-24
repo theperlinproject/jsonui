@@ -258,6 +258,14 @@ class Evaluator {
         bool hasRec = false;
     };
     AnimTrace* animTrace = nullptr;
+    // Definitions asked for in this evaluation: rows of a list usually run the same animation.
+    struct AnimationDefinition {
+        std::shared_ptr<const json::Value> value;
+        bool usesVariables = false;
+    };
+    std::unordered_map<std::string, AnimationDefinition> animationDefinitions;
+    std::shared_ptr<const json::Value> DefineAnimation(const std::string& ref, const std::string& ns,
+                                                       const Vars* vars);
     // Runs one track and records a settled read for it, or marks the control volatile.
     void RunTracked(const std::string& ref, const std::string& ns, const std::string& key, LNode* n,
                     std::unordered_map<std::string, json::Value>& out, const Vars* vars,

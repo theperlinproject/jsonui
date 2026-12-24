@@ -207,6 +207,37 @@ json::Value LerpJson(const json::Value& a, const json::Value& b, double t) {
     return value.empty() ? json::Value(0.0) : json::Value(std::move(value));
 }
 
+// Whether substituting variables could change the value (see Substitute).
+bool UsesVariables(const json::Value& value) {
+    if (value.IsString())
+        return !value.IsLiteralString() && value.StringOrEmpty().contains('$');
+    if (value.IsArray())
+        return std::ranges::any_of(value.ArrayOrEmpty(), UsesVariables);
+    return std::ranges::any_of(value.ObjectOrEmpty(), [](const auto& member) {
+        return !member.first.starts_with('$') &&
+               (member.first == "factory_variables" || UsesVariables(member.second));
+    });
+}
+
+}
+
+std::shared_ptr<const json::Value> Evaluator::DefineAnimation(const std::string& ref, const std::string& ns,
+                                                              const Vars* vars) {
+    if (!services.animDef)
+        return nullptr;
+    if (!services.cacheHostReads) {
+        auto value = services.animDef(ref, ns);
+        return std::make_shared<const json::Value>(vars ? SubstituteVars(value, vars) : std::move(value));
+    }
+    const auto [entry, added] = animationDefinitions.try_emplace(ref + '\n' + ns);
+    auto& definition = entry->second;
+    if (added) {
+        definition.value = std::make_shared<const json::Value>(services.animDef(ref, ns));
+        definition.usesVariables = UsesVariables(*definition.value);
+    }
+    if (!vars || !definition.usesVariables)
+        return definition.value;
+    return std::make_shared<const json::Value>(SubstituteVars(*definition.value, vars));
 }
 
 void Evaluator::RunAnimation(const std::string& ref, const std::string& ns, const std::string& key, LNode* n,
@@ -219,7 +250,7 @@ void Evaluator::RunAnimation(const std::string& ref, const std::string& ns, cons
                                    (n->type == "custom" && n->Str("renderer") == "panorama_renderer"));
 
     struct Step {
-        json::Value def;
+        std::shared_ptr<const json::Value> def;
         double duration = 0;
         FlipBook flipBook;
         bool sheet = false;
@@ -243,15 +274,16 @@ void Evaluator::RunAnimation(const std::string& ref, const std::string& ns, cons
             }
             visited[qualified] = chain.size();
         }
-        json::Value def = inlineDef.IsObject() ? std::move(inlineDef)
-                          : services.animDef   ? services.animDef(cur, currentNs)
-                                               : json::Value();
-        inlineDef = {};
-        if (vars)
-            def = SubstituteVars(def, vars);
-        if (!def.IsObject())
-            break;
         Step s;
+        if (inlineDef.IsObject())
+            s.def = std::make_shared<const json::Value>(vars ? SubstituteVars(inlineDef, vars)
+                                                             : std::move(inlineDef));
+        else
+            s.def = DefineAnimation(cur, currentNs, vars);
+        inlineDef = {};
+        if (!s.def || !s.def->IsObject())
+            break;
+        const auto& def = *s.def;
         if (const auto* wait = def.Find("wait_until_rendered_to_play"))
             s.waitForSprite = wait->BoolOr(false);
         const std::string type = def.Find("anim_type") ? def.Find("anim_type")->StringOr("") : "";
@@ -286,7 +318,6 @@ void Evaluator::RunAnimation(const std::string& ref, const std::string& ns, cons
         cur = next && next->IsString() ? next->StringOrEmpty() : std::string();
         if (next && next->IsObject())
             inlineDef = *next;
-        s.def = std::move(def);
         chain.push_back(std::move(s));
     }
     if (chain.empty())
@@ -341,7 +372,7 @@ void Evaluator::RunAnimation(const std::string& ref, const std::string& ns, cons
             host->Notify(
                 {name, n ? n->instanceKey : key, n ? n->collection : std::string(), n ? n->index : -1, time});
     };
-    const auto& head = chain.front().def;
+    const auto& head = *chain.front().def;
     const auto& active = chain[rec.step];
     const bool resettable = !head.Find("resettable") || Truthy(*head.Find("resettable"));
     const auto restart = [&](double time, std::size_t step = 0) {
@@ -392,8 +423,8 @@ void Evaluator::RunAnimation(const std::string& ref, const std::string& ns, cons
             considerReset(n->Str("animation_reset_name"), 0);
         considerReset(str(head, "animation_reset_name"), 0);
     }
-    const auto activeReset = str(active.def, "reset_event");
-    if (active.sheet && activeReset != str(active.def, "play_event") && (resettable || !rec.finished))
+    const auto activeReset = str(*active.def, "reset_event");
+    if (active.sheet && activeReset != str(*active.def, "play_event") && (resettable || !rec.finished))
         considerReset(activeReset, rec.step);
     if (resettable && !active.sheet) {
         considerReset(activeReset, 0);
@@ -472,7 +503,7 @@ void Evaluator::RunAnimation(const std::string& ref, const std::string& ns, cons
     };
     for (int transitions = 0; !rec.finished && transitions < 64; ++transitions) {
         const auto& step = chain[rec.step];
-        const auto& def = step.def;
+        const auto& def = *step.def;
         const std::string type = str(def, "anim_type");
         const std::string gate = str(def, "play_event");
         auto* state = step.sheet ? &sheetState(rec.step) : nullptr;
@@ -532,7 +563,7 @@ void Evaluator::RunAnimation(const std::string& ref, const std::string& ns, cons
 
                     double duration = 0;
                     for (size_t i = rec.step; i < chain.size(); ++i) {
-                        if (i != rec.step && !str(chain[i].def, "play_event").empty())
+                        if (i != rec.step && !str(*chain[i].def, "play_event").empty())
                             break;
                         duration += chain[i].duration;
                     }
@@ -691,7 +722,7 @@ void Evaluator::RunAnimation(const std::string& ref, const std::string& ns, cons
             if (n && (loopStart == SIZE_MAX || rec.step < loopStart)) {
                 const size_t limit = std::min(chain.size(), loopStart);
                 for (size_t j = rec.step; j < limit; ++j) {
-                    const auto& pending = chain[j].def;
+                    const auto& pending = *chain[j].def;
                     if (j != rec.step && !str(pending, "play_event").empty())
                         break;
                     const auto property = str(pending, "anim_type");
@@ -740,7 +771,7 @@ void Evaluator::RunAnimation(const std::string& ref, const std::string& ns, cons
             break;
         }
         rec.started = false;
-        const auto* noFastForward = chain[rec.step].def.Find("disable_anim_fast_forward");
+        const auto* noFastForward = chain[rec.step].def->Find("disable_anim_fast_forward");
         rec.activation =
             ((n && n->Bool("disable_anim_fast_forward", false)) || (noFastForward && Truthy(*noFastForward)))
                 ? (step.sheet ? deadline : host->now)
