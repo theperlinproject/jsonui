@@ -794,9 +794,10 @@ void Evaluator::RunTracked(const std::string& ref, const std::string& ns, const 
     }
     const auto& rec = host->recs.at(key);
     EvalRead read{.kind = EvalRead::Kind::Animation, .found = rec.finished, .index = rec.started ? 1 : 0, .a = key};
-    read.serials = {rec.playSerial, rec.resetSerial, rec.headPlaySerial, rec.step};
-    read.epoch = host->nextEventSerial;
-    read.events = std::move(trace.events);
+    read.track = std::make_unique<const EvalRead::Track>(
+        EvalRead::Track{.serials = {rec.playSerial, rec.resetSerial, rec.headPlaySerial, rec.step},
+                        .epoch = host->nextEventSerial,
+                        .events = std::move(trace.events)});
     Record(std::move(read));
 }
 

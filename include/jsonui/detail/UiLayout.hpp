@@ -36,6 +36,9 @@ struct FactoryItem {
     std::string name;
 };
 
+// Shared by the evaluation that asked for them and the controls built from them.
+using FactoryItems = std::shared_ptr<const std::vector<FactoryItem>>;
+
 class UiData {
   public:
     virtual ~UiData() = default;
@@ -293,19 +296,23 @@ struct EvalRead {
     Kind kind = Kind::Global;
     bool found = false;
     int index = -1;
-    std::string a, b, c;
+    std::string a, b;
     json::Value value;
     std::optional<float> number;
-    std::optional<Vars> vars;
-    std::vector<FactoryItem> items;
+    std::unique_ptr<const Vars> vars;
+    FactoryItems items;
+
     // Animation: record state (playSerial, resetSerial, headPlaySerial, step) and, in `events`,
     // every event name the track consulted with the serial it had. `epoch` is the host's event
     // counter when recorded: while no event fired since, the per-event check is skipped.
-    std::array<std::uint64_t, 4> serials{};
-    std::uint64_t epoch = 0;
+    struct Track {
+        std::array<std::uint64_t, 4> serials{};
+        std::uint64_t epoch = 0;
+        std::vector<std::pair<std::string, std::uint64_t>> events;
+    };
+    std::unique_ptr<const Track> track;
     // BindingRec: fast_string_hash of `a`, so validation does not hash the long key again.
     std::size_t keyHash = 0;
-    std::vector<std::pair<std::string, std::uint64_t>> events;
 };
 
 struct LNode;

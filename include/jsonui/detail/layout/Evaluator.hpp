@@ -98,9 +98,9 @@ class Evaluator {
     int ReadCollectionSize(const std::string& name) const;
     bool CollectionValue(const std::string& collection, int index, const std::string& binding,
                          json::Value& out) const;
-    std::vector<FactoryItem> Factory(const std::string& name) const;
-    bool SameFactory(const std::string& name, const std::vector<FactoryItem>& previous) const;
-    mutable std::unordered_map<std::string, std::vector<FactoryItem>> factories;
+    FactoryItems Factory(const std::string& name) const;
+    FactoryItems ReadFactory(const std::string& name) const;
+    mutable std::unordered_map<std::string, FactoryItems> factories;
 
     std::unordered_map<std::string, int> radioIndices;
     std::unordered_map<const Node*, std::vector<std::size_t>> childOrders;

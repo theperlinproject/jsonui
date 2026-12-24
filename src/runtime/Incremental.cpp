@@ -21,7 +21,7 @@ bool SameItems(const std::vector<FactoryItem>& a, const std::vector<FactoryItem>
     });
 }
 
-bool SameVars(const Vars* now, const std::optional<Vars>& then) {
+bool SameVars(const Vars* now, const Vars* then) {
     return now ? then && *now == *then : !then;
 }
 
@@ -217,33 +217,21 @@ bool Evaluator::CollectionValue(const std::string& collection, int index, const 
     return found;
 }
 
-std::vector<FactoryItem> Evaluator::Factory(const std::string& name) const {
-    std::vector<FactoryItem> items;
-    if (services.cacheHostReads) {
+FactoryItems Evaluator::ReadFactory(const std::string& name) const {
+    if (services.cacheHostReads)
         if (const auto it = factories.find(name); it != factories.end())
-            items = it->second;
-        else {
-            items = data.Factory(name);
-            if (factories.size() < 64)
-                factories.emplace(name, items);
-        }
-    } else
-        items = data.Factory(name);
-    if (memoize)
-        Record({.kind = EvalRead::Kind::Factory, .a = name, .items = items});
+            return it->second;
+    auto items = std::make_shared<const std::vector<FactoryItem>>(data.Factory(name));
+    if (services.cacheHostReads && factories.size() < 64)
+        factories.emplace(name, items);
     return items;
 }
 
-bool Evaluator::SameFactory(const std::string& name, const std::vector<FactoryItem>& previous) const {
-    if (!services.cacheHostReads)
-        return SameItems(data.Factory(name), previous);
-    if (const auto it = factories.find(name); it != factories.end())
-        return SameItems(it->second, previous);
-    auto items = data.Factory(name);
-    const bool same = SameItems(items, previous);
-    if (factories.size() < 64)
-        factories.emplace(name, std::move(items));
-    return same;
+FactoryItems Evaluator::Factory(const std::string& name) const {
+    auto items = ReadFactory(name);
+    if (memoize)
+        Record({.kind = EvalRead::Kind::Factory, .a = name, .items = items});
+    return items;
 }
 
 bool Evaluator::Requery(const EvalRead& read) const {
@@ -268,11 +256,11 @@ bool Evaluator::Requery(const EvalRead& read) const {
     case Kind::CollectionIdentity:
         return data.CollectionIdentity(read.a, read.index) == read.b;
     case Kind::Factory:
-        return SameFactory(read.a, read.items);
+        return SameItems(*ReadFactory(read.a), *read.items);
     case Kind::State:
-        return SameVars(services.controlProperties ? services.controlProperties(read.a) : nullptr, read.vars);
+        return SameVars(services.controlProperties ? services.controlProperties(read.a) : nullptr, read.vars.get());
     case Kind::Override:
-        return SameVars(services.controlOverrides ? services.controlOverrides(read.a) : nullptr, read.vars);
+        return SameVars(services.controlOverrides ? services.controlOverrides(read.a) : nullptr, read.vars.get());
     case Kind::Alpha:
         return (services.alphaOverride ? services.alphaOverride(read.a, read.b) : std::nullopt) ==
                read.number;
@@ -293,12 +281,12 @@ bool Evaluator::Requery(const EvalRead& read) const {
             return false;
         const auto& r = rec->second;
         if (r.finished != read.found || r.started != (read.index != 0) ||
-            read.serials != std::array<std::uint64_t, 4>{r.playSerial, r.resetSerial, r.headPlaySerial, r.step})
+            read.track->serials != std::array<std::uint64_t, 4>{r.playSerial, r.resetSerial, r.headPlaySerial, r.step})
             return false;
         // No event fired since the read was made: nothing the track consults can have changed.
-        if (host->nextEventSerial == read.epoch)
+        if (host->nextEventSerial == read.track->epoch)
             return true;
-        return std::ranges::all_of(read.events, [&](const auto& event) {
+        return std::ranges::all_of(read.track->events, [&](const auto& event) {
             const auto it = host->eventSerials.find(event.first);
             return (it == host->eventSerials.end() ? 0 : it->second) == event.second;
         });
@@ -647,7 +635,7 @@ void Evaluator::Adopt(LNode& root, bool child) {
                 rec->second.seen = epoch;
                 rec->second.lastTick = host->now;
             }
-            for (const auto& event : read.events)
+            for (const auto& event : read.track->events)
                 host->observedEvents.insert(event.first);
         }
         if (animated)

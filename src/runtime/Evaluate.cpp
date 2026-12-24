@@ -639,7 +639,7 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
             n->memo->absentState = true;
         if (memoize && state) {
             EvalRead read{.kind = EvalRead::Kind::State, .a = n->instanceKey};
-            read.vars = *state;
+            read.vars = std::make_unique<const Vars>(*state);
             Record(std::move(read));
         }
         if (state) {
@@ -697,7 +697,7 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
                 n->memo->absentOverride = true;
             if (memoize && values) {
                 EvalRead read{.kind = EvalRead::Kind::Override, .a = n->instanceKey};
-                read.vars = *values;
+                read.vars = std::make_unique<const Vars>(*values);
                 Record(std::move(read));
             }
             if (values) {
@@ -1154,7 +1154,8 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
         if (!expanded) {
             std::unordered_map<std::string, size_t> occurrences;
             size_t ordinal = 0;
-            for (const FactoryItem& item : Factory(name)) {
+            const auto items = Factory(name);
+            for (const FactoryItem& item : *items) {
                 const auto position = ordinal++;
                 if (generated >= limit)
                     break;
