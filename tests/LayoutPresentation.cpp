@@ -27,6 +27,34 @@ LNode& child(LNode& parent, const char* id, const char* type) {
 bool near(float a, float b) { return std::abs(a-b) < .0001f;
 }
 
+void live_set_test() {
+    using jsonui::detail::hashed_view;
+    std::vector<std::string> names;
+    for (int i = 0; i < 40; ++i)
+        names.push_back("control_" + std::to_string(i));
+    // Few hash values, so that keys share slots and erasing has to move others.
+    const auto key = [&](std::size_t i) { return hashed_view(names[i], i % 5); };
+    jsonui::detail::hashed_view_set live;
+    std::unordered_set<std::string_view> expected;
+    std::size_t next = 7;
+    for (int step = 0; step < 4000; ++step) {
+        next = next * 1103515245 + 12345;
+        const std::size_t i = (next >> 16) % names.size();
+        if ((next >> 8) % 3)
+            assert(live.insert(key(i)) == expected.insert(names[i]).second);
+        else
+            assert(live.erase(key(i)) == expected.erase(names[i]));
+        assert(live.size() == expected.size() && live.contains(key(i)) == expected.contains(names[i]));
+        for (const auto& held : live)
+            assert(expected.contains(held.text) && live.contains(held));
+    }
+    const auto copy = std::string(names[0]);
+    live.clear();
+    assert(live.empty() && !live.contains(key(0)));
+    assert(live.insert(key(0)) && !live.insert(hashed_view(copy, 0)));
+    assert(live.begin()->text.data() == names[0].data());
+}
+
 void retained_label_test() {
     EmptyData data;
     UiServices services;
@@ -789,6 +817,7 @@ void view_source_test() {
 }
 }
 int main() {
+    live_set_test();
     view_source_test();
     reopened_screen_test();
     retained_label_test();

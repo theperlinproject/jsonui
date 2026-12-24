@@ -134,8 +134,7 @@ struct AnimHost {
     using KeySet = std::unordered_set<std::string, detail::fast_string_hash, std::equal_to<>>;
     // Views of the instance keys of the controls in the evaluated tree: valid while that tree lives
     // (an EvaluationCache can retain replaced trees; see EvaluationCache::retainRetired).
-    using KeyViews =
-        std::unordered_set<detail::hashed_view, detail::hashed_view_hash, detail::hashed_view_equal>;
+    using KeyViews = detail::hashed_view_set;
     // Only selected artwork subtrees that contain authored animation tracks.
     KeySet activeWidgetArtwork;
     KeyViews liveInstances;

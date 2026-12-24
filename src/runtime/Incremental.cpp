@@ -651,7 +651,7 @@ void Evaluator::Adopt(LNode& root, bool child) {
                 host->observedEvents.insert(event.first);
         }
         if (animated)
-            host->evaluatedAnimationOwners.emplace(n.instanceKey);
+            host->evaluatedAnimationOwners.insert(detail::hashed_view(n.instanceKey, memo.keyHash));
         // Keep binding records alive and their visibility history exactly as a rebuild would.
         for (auto* rec : memo.bindingRecs)
             if (rec->seen != epoch) {

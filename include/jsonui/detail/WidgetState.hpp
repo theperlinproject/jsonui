@@ -1,6 +1,5 @@
 #pragma once
 #include "jsonui/detail/FastHash.hpp"
-#include <unordered_set>
 
 #include <jsonui/detail/JsonUi.hpp>
 #include <jsonui/frame.hpp>
@@ -59,7 +58,7 @@ class widget_state {
     std::vector<binding_write> apply(const frame& scene, const input_event& event,
                                      const engine::UiServices& services, std::vector<input_event>* notifications);
     input_event edit_notification(const frame& scene, const control& node, input_phase phase) const;
-    using key_set = std::unordered_set<hashed_view, hashed_view_hash, hashed_view_equal>;
+    using key_set = hashed_view_set;
     void prune(const key_set& previous, const key_set& live);
     void cycle(const frame& scene, std::string_view action);
     std::vector<std::string> wheel_action(const frame& scene, std::string_view action, input_mode mode);

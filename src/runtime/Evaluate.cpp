@@ -790,7 +790,8 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
             services.anim->destroyedSeen.insert(n->instanceKey);
             // Still live, but the node goes away: keep its key somewhere that outlives it.
             services.anim->liveInstances.erase(key);
-            services.anim->liveInstances.emplace(services.anim->liveStorage.emplace_back(n->instanceKey));
+            services.anim->liveInstances.insert(
+                detail::hashed_view(services.anim->liveStorage.emplace_back(n->instanceKey), key.hash));
             return drop();
         }
     }
