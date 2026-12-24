@@ -538,7 +538,8 @@ void Evaluator::ApplyBindings(LNode& n, const std::vector<Collection>& collectio
             const std::string* recKey = nullptr;
             if (services.anim && type != "collection_details") {
                 auto& state = services.anim->bindingRecs;
-                std::string key;
+                auto& key = bindingKey;
+                key.clear();
                 const std::string temporary = bi < n.src->bindingSignatures.size() ? std::string() : b.Dump();
                 const auto& signature =
                     bi < n.src->bindingSignatures.size() ? n.src->bindingSignatures[bi] : temporary;
@@ -555,10 +556,11 @@ void Evaluator::ApplyBindings(LNode& n, const std::vector<Collection>& collectio
                     recKey = &entry->first;
                     if (n.memo)
                         n.memo->bindingRecs.push_back(rec);
-                    rec->ownerKey = n.instanceKey;
+                    rec->ownerSize = n.instanceKey.size();
                     if (rec->seen != services.anim->epoch) {
                         rec->previousVisible = rec->seen + 1 == services.anim->epoch && rec->visible;
                         rec->seen = services.anim->epoch;
+                        ++services.anim->seenBindingRecs;
                     }
                     rec->visible = visible;
                 }

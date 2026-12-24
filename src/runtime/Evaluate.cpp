@@ -1241,6 +1241,7 @@ std::unique_ptr<LNode> Evaluate(const Node& root, const UiData& data, const UiSe
     evaluator.retained = retained;
     if (AnimHost* host = services.anim) {
         host->epoch++;
+        host->seenBindingRecs = 0;
         // The host can consume its live set between evaluations. Only keep the exact
         // views from this tree, including the original owner of duplicate keys.
         if (retained && *retained &&
@@ -1304,13 +1305,16 @@ std::unique_ptr<LNode> Evaluate(const Node& root, const UiData& data, const UiSe
                   (it->second.destroyName.empty() || !host->destroyedSeen.contains(it->second.destroyName)))
                      ? host->recs.erase(it)
                      : std::next(it);
+        if (host->seenBindingRecs == host->bindingRecs.size())
+            return;
         std::erase_if(host->bindingRecs, [&](const auto& entry) {
             // Controls of the new tree hold raw pointers to their records (NodeMemo::bindingRecs)
             // and refresh `seen` when their bindings run or when they are adopted, so a record
             // seen in this evaluation may belong to a control that is reused next time: never
             // free it. Freeing one left a dangling pointer that Adopt wrote through.
             return entry.second.seen != host->epoch &&
-                   (!host->liveInstances.contains(std::string_view(entry.second.ownerKey)) ||
+                   (!host->liveInstances.contains(
+                        std::string_view(entry.first).substr(0, entry.second.ownerSize)) ||
                     host->epoch - entry.second.seen > 600);
         });
     };

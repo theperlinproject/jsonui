@@ -233,6 +233,7 @@ class Evaluator {
 
     json::Value Resolve(const LNode& n, const json::Value& v, const Vars* vars) const;
 
+    std::string bindingKey; // scratch space of ApplyBindings
     void ApplyBindings(LNode& n, const std::vector<Collection>& collections, const Vars* vars,
                        bool parentVisible);
     void ApplyOffsetBinding(LNode& n, std::string_view target, const Vars* vars) const;

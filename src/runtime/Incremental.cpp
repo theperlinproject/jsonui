@@ -651,6 +651,7 @@ void Evaluator::Adopt(LNode& root, bool child) {
             if (rec->seen != epoch) {
                 rec->previousVisible = rec->seen + 1 == epoch && rec->visible;
                 rec->seen = epoch;
+                ++host->seenBindingRecs;
             }
     };
     if (keptLayout && retained && *retained) {

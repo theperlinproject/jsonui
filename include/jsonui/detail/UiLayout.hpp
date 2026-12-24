@@ -119,7 +119,7 @@ struct AnimHost {
 
     struct BindingRec {
         json::Value value;
-        std::string ownerKey;
+        std::size_t ownerSize = 0; // the record's key starts with the instance key of its control
         uint64_t seen = 0;
         bool hasValue = false, visible = false, previousVisible = false;
         bool readOnce = false, delivered = false;
@@ -128,6 +128,7 @@ struct AnimHost {
     // Keys are long (instance path + binding signature). The transparent hash lets incremental
     // validation look a record up with a hash computed once, when the read was recorded.
     std::unordered_map<std::string, BindingRec, detail::hashed_view_hash, detail::hashed_view_equal> bindingRecs;
+    std::size_t seenBindingRecs = 0; // how many of them were seen in this epoch
     std::unordered_map<std::string, std::array<float, 4>> imageSlices;
     struct AnchoredOffset {
         std::array<float, 2> fractions{};
