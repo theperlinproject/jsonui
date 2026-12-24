@@ -141,6 +141,7 @@ class Evaluator {
         return childEscape == NodeMemo::kEscapeRoot ? childEscape : childEscape > 0 ? childEscape - 1 : 0;
     }
     bool Requery(const EvalRead& read) const;
+    bool SameReads(const std::vector<const EvalRead*>& reads) const;
 
     struct PreviousNode {
         LNode* node;

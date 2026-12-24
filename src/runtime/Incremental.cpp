@@ -333,6 +333,27 @@ bool Evaluator::Requery(const EvalRead& read) const {
     return false;
 }
 
+// Requeries what shaped a whole kept tree. Nothing asks for the globals again when it holds, so
+// their answers go to the cache only when it does not.
+bool Evaluator::SameReads(const std::vector<const EvalRead*>& reads) const {
+    std::vector<std::pair<const EvalRead*, std::optional<json::Value>>> answers;
+    answers.reserve(64);
+    const bool same = std::ranges::all_of(reads, [&](const EvalRead* read) {
+        if (read->kind != EvalRead::Kind::Global)
+            return Requery(*read);
+        json::Value value;
+        const bool found = data.Global(read->a, value);
+        const bool holds = found == read->found && (!found || value == read->value);
+        answers.emplace_back(read, found ? std::optional(std::move(value)) : std::nullopt);
+        return holds;
+    });
+    if (!same)
+        for (auto& [read, value] : answers)
+            if (globals.size() < 4096)
+                globals.try_emplace(read->a, std::move(value));
+    return same;
+}
+
 void Evaluator::MergeVarReads(NodeMemo& into, const NodeMemo& from) {
     AddMissing(into.vars, from.vars);
     AddMissing(into.viewNames, from.viewNames);
@@ -376,9 +397,7 @@ void Evaluator::PrepareReuse(std::unique_ptr<LNode>& root) {
         return;
     if (retained && *retained) {
         if (!reopened && mayKeepLayout && CanIndex(services) &&
-            std::ranges::all_of((*retained)->reads, [&](const EvalRead* read) {
-                return Requery(*read);
-            })) {
+            SameReads((*retained)->reads)) {
             root->memo->adopted = false;
             previous[root->instanceKey].add(PreviousNode{root.get(), nullptr, 0});
             return;
