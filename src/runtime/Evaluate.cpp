@@ -554,6 +554,8 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
     if (!collections.empty()) {
         n->collection = collections.back().name;
         n->index = collections.back().index;
+        for (auto it = collections.begin(); it != std::prev(collections.end()); ++it)
+            n->outerCollectionRows.emplace_back(it->name, it->index);
     }
 
     const auto& path = node.path.empty() ? node.name : node.path;
@@ -615,6 +617,7 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
             memo.escape = 0;
             n->collection.clear();
             n->index = -1;
+            n->outerCollectionRows.clear();
             n->initialAnimationAge = 0;
             n->animationAgeKeyed = false;
             spare = std::move(n);

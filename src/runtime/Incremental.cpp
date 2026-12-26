@@ -567,6 +567,9 @@ std::unique_ptr<LNode> Evaluator::TryReuse(const std::string& key, const Node& n
         return nullptr;
     };
     const auto& memo = *candidate->memo;
+    // A row identity keeps its bindings when it moves, but its response index changes.
+    if (candidate->index != recording->index || candidate->outerCollectionRows != recording->outerCollectionRows)
+        return memo.stale ? nullptr : (why = "collection rows", rebuild());
     const auto& inheritedBag = recording->memo->inheritedBag;
     // A parent can be rebuilt while its child's host inputs remain unchanged.
     // Do not adopt the child if the propagated properties changed in the meantime.

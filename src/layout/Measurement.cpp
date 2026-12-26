@@ -82,6 +82,14 @@ void Evaluator::SizeSpecs(LNode& n, Dim& w, Dim& h) const {
             main = {def};
         }
     }
+
+    const auto applyAbsolute = [&n](const char* key, Dim& axis) {
+        const auto* value = n.bag.Find(key);
+        if (value && value->IsNumber() && std::isfinite(value->NumberOr()))
+            axis = {{Term::Px, value->NumberOr(), 1}};
+    };
+    applyAbsolute("#size_binding_x_absolute", w);
+    applyAbsolute("#size_binding_y_absolute", h);
 }
 
 void Evaluator::MeasureLabel(LNode& n, float wrap, float& iw, float& ih) {

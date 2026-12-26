@@ -475,6 +475,16 @@ struct LNode {
     float descendantAlpha = 1.0f;
     std::string collection;
     int index = -1;
+    std::vector<std::pair<std::string, int>> outerCollectionRows;
+    int CollectionIndex(std::string_view name) const {
+        if (collection == name)
+            return index;
+        for (auto it = outerCollectionRows.rbegin(); it != outerCollectionRows.rend(); ++it) {
+            if (it->first == name)
+                return it->second;
+        }
+        return -1;
+    }
     int rawChatIndex = -1;
     std::string text;
     std::vector<std::unique_ptr<LNode>> kids;

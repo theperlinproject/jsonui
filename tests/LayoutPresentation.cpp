@@ -55,6 +55,48 @@ void live_set_test() {
     assert(live.begin()->text.data() == names[0].data());
 }
 
+void bound_absolute_size_test() {
+    struct DimensionsData final : UiData {
+        double width = 90;
+        bool Global(const std::string& name, json::Value& out) const override {
+            if (name != "#width")
+                return false;
+            out = json::Value(width);
+            return true;
+        }
+    } data;
+    json::Value document;
+    std::string error;
+    assert(json::Value::Parse(R"({
+        "namespace":"test",
+        "screen":{"type":"panel","size":[240,180],"controls":[
+            {"region":{"type":"panel","size":[0,32],"anchor_from":"top_left","anchor_to":"top_left",
+                "bindings":[{"binding_name":"#width","binding_name_override":"#size_binding_x_absolute"}],
+                "controls":[{"image":{"type":"image","size":["50%","100%"]}}]}},
+            {"fixed_width":{"type":"panel","size":[42,0],
+                "property_bag":{"#size_binding_y_absolute":18,"#size_binding_x_absolute":"bad"}}}
+        ]}
+    })", document, error));
+    const auto library = UiLibrary::WithDocument(nullptr, document);
+    BuildReport report;
+    const auto root = BuildTree(*library, "test.screen", {}, report);
+    assert(root);
+    EvaluationCache cache;
+    UiServices services;
+    services.cacheHostReads = true;
+    for (const double width : {90, 160, 0, 40}) {
+        data.width = width;
+        const auto* evaluated = EvaluateTree(*root, data, services, cache, 240, 180);
+        assert(evaluated && evaluated->kids.size() == 2);
+        const auto& region = *evaluated->kids[0];
+        const auto& image = *region.kids.at(0);
+        assert(near(region.w, width) && near(region.h, 32));
+        assert(near(image.w, width * .5) && near(image.h, 32));
+        const auto& fixed = *evaluated->kids[1];
+        assert(near(fixed.w, 42) && near(fixed.h, 18));
+    }
+}
+
 void retained_label_test() {
     EmptyData data;
     UiServices services;
@@ -819,6 +861,7 @@ void view_source_test() {
 }
 int main() {
     live_set_test();
+    bound_absolute_size_test();
     view_source_test();
     reopened_screen_test();
     retained_label_test();
