@@ -9,6 +9,7 @@
 #include <charconv>
 #include <cmath>
 #include <deque>
+#include <map>
 #include <optional>
 #include <span>
 #include <utility>
@@ -434,9 +435,7 @@ class Builder {
                                                                             entry.second);
             }
         };
-        applyNested(ns);
-        if (defNs != ns)
-            applyNested(defNs);
+        applyNested(defNs);
 
         std::optional<Scope> ownVars;
         auto writable = [&]() -> Scope& {
@@ -461,6 +460,8 @@ class Builder {
             if (const json::Value* own = layer->Find("variables"); own && !own->IsNull())
                 conditional = own;
         }
+        if (layers.size() > 1)
+            RefreshDependents(layers, writable, chainDefaults);
         if (conditional) {
             const auto entries = conditional->IsObject()
                                      ? std::span<const json::Value>(conditional, 1)
@@ -794,6 +795,52 @@ class Builder {
             vars.Set(name, Sub(value, vars, nullptr), onlyDefault);
         else
             vars.Refer(name, value, onlyDefault);
+    }
+
+    static bool Mentions(std::string_view text, std::string_view variable) {
+        for (auto at = text.find(variable); at != std::string_view::npos; at = text.find(variable, at + 1)) {
+            const auto end = at + variable.size();
+            if (end == text.size() || (!std::isalnum(static_cast<unsigned char>(text[end])) && text[end] != '_' &&
+                                       text[end] != '-'))
+                return true;
+        }
+        return false;
+    }
+
+    // Declarations are read in name order with the most derived value of each name, so a template's
+    // variable sees the names before it as the instance sets them.
+    template <class Writable>
+    void RefreshDependents(const std::vector<const json::Value*>& layers, const Writable& writable,
+                           std::unordered_set<std::string>& chainDefaults) {
+        struct Declaration {
+            const std::string* key;
+            const json::Value* value;
+            std::size_t layer;
+        };
+        std::map<std::string_view, Declaration> declared;
+        for (std::size_t layer = 0; layer < layers.size(); ++layer)
+            if (layers[layer]->IsObject())
+                for (const auto& [key, value] : layers[layer]->ObjectOrEmpty())
+                    if (key.starts_with('$') && !value.IsNull())
+                        declared.insert_or_assign(key, Declaration{&key, &value, layer});
+        const auto nameOf = [](std::string_view key) { return key.substr(0, key.find('|')); };
+        std::unordered_set<std::string_view> changed;
+        for (const auto& [key, declaration] : declared) {
+            const auto& value = *declaration.value;
+            if (!value.IsString() || !value.StringOrEmpty().contains('$'))
+                continue;
+            bool stale = false, ordered = true;
+            for (const auto& [other, source] : declared) {
+                if (!Mentions(value.StringOrEmpty(), nameOf(other)))
+                    continue;
+                ordered = ordered && nameOf(other) < nameOf(key);
+                stale = stale || source.layer > declaration.layer || changed.contains(nameOf(other));
+            }
+            if (!stale || !ordered)
+                continue;
+            AssignVariable(writable(), *declaration.key, value, &chainDefaults);
+            changed.insert(nameOf(key));
+        }
     }
 
     void MergeChildren(std::vector<ChildEntry>& list, const json::Value& controls) {
