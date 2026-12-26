@@ -305,6 +305,20 @@ void Evaluator::MeasureChildren(LNode& n, std::vector<LNode*>& live, float w, fl
             Known(total) ? std::max(0.0f, total - used) / static_cast<float>(fills.size()) : 0.0f;
         for (LNode* k : fills)
             Measure(*k, w, h, vertical ? kUnknown : share, vertical ? share : kUnknown, maxW, maxH);
+        // Across the stack, a filling child is a sibling like any other.
+        float widest = maxW, tallest = maxH;
+        for (const LNode* k : fills) {
+            if (!k->needSibW)
+                widest = std::max(widest, k->w);
+            if (!k->needSibH)
+                tallest = std::max(tallest, k->h);
+        }
+        for (LNode* k : fixed) {
+            const bool grows = vertical ? k->needSibW && widest > maxW : k->needSibH && tallest > maxH;
+            if (grows)
+                Measure(*k, w, h, kUnknown, kUnknown, k->needSibW ? (vertical ? widest : maxW) : kUnknown,
+                        k->needSibH ? (vertical ? maxH : tallest) : kUnknown);
+        }
     }
     (void)n;
     (void)isGrid;

@@ -23,7 +23,7 @@ std::string_view name_of(const LNode& node, const char* role) {
     return value && value->IsString() ? std::string_view(value->StringOrEmpty()) : std::string_view{};
 }
 
-// Shows the first visible child named by `preference` and hides the other children named by `roles`.
+// Shows the first visible child named by `preference`, if any, and hides the other children named by `roles`.
 // Runs for every widget on every layout, so it works on views of the property strings.
 LNode* select_artwork(LNode& node, std::initializer_list<const char*> roles,
                     std::initializer_list<const char*> preference) {
@@ -49,8 +49,6 @@ LNode* select_artwork(LNode& node, std::initializer_list<const char*> roles,
         }
     }
 
-    if (!chosen)
-        return nullptr;
     const auto named = std::span(variants).first(count);
     for (auto& child : node.kids)
         if (std::ranges::find(named, std::string_view(child->id)) != named.end()) {

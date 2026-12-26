@@ -1,0 +1,95 @@
+#include <jsonui/jsonui.hpp>
+
+#include <algorithm>
+#include <iostream>
+#include <stdexcept>
+
+using namespace jsonui;
+
+#define CHECK(condition)                                                                                     \
+    do {                                                                                                     \
+        if (!(condition)) {                                                                                  \
+            std::cerr << "line " << __LINE__ << ": " #condition "\n";                                        \
+            return 1;                                                                                        \
+        }                                                                                                    \
+    } while (false)
+
+namespace {
+const control* seek(const frame& scene, std::string_view name) {
+    const auto it = std::ranges::find(scene.controls, name, &control::id);
+    return it == scene.controls.end() ? nullptr : &*it;
+}
+
+const control& find(const frame& scene, std::string_view name) {
+    if (const auto* node = seek(scene, name))
+        return *node;
+    throw std::runtime_error("missing control: " + std::string(name));
+}
+}
+
+int main() {
+    context ctx;
+    const extent view{320, 180};
+    value pack;
+    std::string error;
+    CHECK(value::Parse(R"UI({
+        "namespace":"shop",
+        "window":{"type":"panel","$fits_content|default":false,"$frame_size|default":["100%","100%"],
+            "size":"$frame_size","variables":[{"requires":"$fits_content","$frame_size":[200,"100%c + 8px"]}],
+            "controls":[{"content@$content":{}}]},
+        "column":{"type":"stack_panel","size":["100%","100%c"],
+            "controls":[{"heading":{"type":"panel","size":["100%",20]}},{"cards":{"type":"panel","size":["50%","100%x"]}}]},
+        "fitted@shop.window":{"$fits_content":true,"$content":"shop.column"},
+        "full@shop.window":{"$content":"shop.column"},
+        "own_rule@shop.window":{"$fits_content":true,"$content":"shop.column","variables":[]},
+        "page":{"type":"panel","controls":[{"box@$box":{}}]},
+        "fitted_page@shop.page":{"$box":"shop.fitted"},
+        "full_page@shop.page":{"$box":"shop.full"},
+        "own_rule_page@shop.page":{"$box":"shop.own_rule"},
+
+        "cell":{"type":"label","text":"#label","localize":false,"collection_index":"$at",
+            "bindings":[{"binding_type":"collection","binding_collection_name":"goods","binding_name":"#label"}]},
+        "row":{"type":"panel","$row_name":"('row' + $at)","collection_name":"goods",
+            "controls":[{"$row_name@shop.cell":{}},{"marker":{"type":"panel","size":[4,4],
+                "bindings":[{"binding_type":"view","source_control_name":"$row_name",
+                    "source_property_name":"(not (#label = ''))","target_property_name":"#visible"}]}}]},
+        "rows":{"type":"stack_panel","$first|default":1,"controls":[
+            {"a@shop.row":{"$at":"($first + 0)"}},{"b@shop.row":{"$at":"($first + 1)"}}]},
+
+        "timeline":{"type":"stack_panel","orientation":"horizontal","size":[100,"100%cm"],"controls":[
+            {"left":{"type":"panel","size":["fill",60]}},
+            {"line":{"type":"panel","size":[4,"100%sm"],"controls":[{"bar":{"type":"image","size":["100%","100% - 2px"]}}]}},
+            {"right":{"type":"panel","size":["fill",40]}}]},
+
+        "badge":{"type":"button","size":[20,20],"default_control":"default","hover_control":"hover","pressed_control":"hover",
+            "controls":[{"artwork":{"type":"image"}},{"hover":{"type":"image"}}]}
+    })UI",
+                       pack, error));
+    const auto layout = [&](std::string_view reference) {
+        return ctx.create_document(pack, reference).layout(view);
+    };
+
+    // A template's conditional variables see what the control that uses it declares.
+    const auto fitted = layout("shop.fitted_page");
+    CHECK(find(fitted, "box").bounds.width == 200 && find(fitted, "box").bounds.height == 128);
+    CHECK(find(fitted, "cards").bounds.height == 100);
+    CHECK(find(layout("shop.full_page"), "box").bounds.height == 180);
+    CHECK(find(layout("shop.own_rule_page"), "box").bounds.height == 180);
+
+    auto rows = ctx.create_document(pack, "shop.rows");
+    rows.set_collection("goods", {{{"#label", value("zero")}}, {{"#label", value("one")}}, {{"#label", value("")}}});
+    const auto& listed = rows.layout(view);
+    CHECK(find(listed, "row1").text == "one");
+    CHECK(std::ranges::count(listed.controls, "marker", &control::id) == 1);
+
+    // Filling children are siblings too.
+    const auto timeline = layout("shop.timeline");
+    CHECK(find(timeline, "line").bounds.height == 60 && find(timeline, "bar").bounds.height == 58);
+
+    const auto badge = layout("shop.badge");
+    CHECK(seek(badge, "artwork"));
+    CHECK(std::ranges::none_of(badge.draws, [&](const draw_command& command) {
+        return badge.controls[command.control_index].id == "hover";
+    }));
+    std::cout << "Pack templates passed\n";
+}

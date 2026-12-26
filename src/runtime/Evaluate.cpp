@@ -522,7 +522,12 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
         if (outerCollections.empty() || outerCollections.back().name != cn->StringOrEmpty())
             extend().push_back(Row(cn->StringOrEmpty(), CollectionSize(cn->StringOrEmpty()) == 1 ? 0 : -1));
     }
-    if (const json::Value* ci = node.props.Find("collection_index"); ci && ci->IsNumber()) {
+    json::Value computedIndex;
+    const json::Value* ci = node.props.Find("collection_index");
+    if (ci && ci->IsString() && IsExpression(ci->StringOrEmpty()) &&
+        EvalExpression(ci->StringOrEmpty(), {}, computedIndex))
+        ci = &computedIndex;
+    if (ci && ci->IsNumber()) {
         auto& chain = extend();
         std::string collection;
         if (const auto* cn = node.props.Find("collection_name"); cn && cn->IsString())

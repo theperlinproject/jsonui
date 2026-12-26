@@ -371,6 +371,11 @@ class Builder {
         }
         std::string ref;
         std::string name = SplitName(resolvedKey, &ref);
+        if (IsParenthesizedExpression(name)) {
+            json::Value computed;
+            if (EvalExpression(name, {}, computed) && computed.IsString())
+                name = computed.StringOrEmpty();
+        }
         if (name.empty())
             name = "{ui_control}";
         if (!ref.empty() && ref.contains('$')) {
@@ -442,6 +447,8 @@ class Builder {
         std::unordered_set<std::string> chainDefaults;
         std::vector<json::Value> runtimeConditions;
         std::size_t propCount = 0;
+        // The most derived block wins, and it reads the variables of every layer.
+        const json::Value* conditional = nullptr;
         for (const json::Value* layer : layers) {
             if (!layer->IsObject())
                 continue;
@@ -451,46 +458,48 @@ class Builder {
                     continue;
                 AssignVariable(writable(), member.first, member.second, &chainDefaults);
             }
-            if (const json::Value* conditional = layer->Find("variables")) {
-                const auto entries = conditional->IsObject()
-                                         ? std::span<const json::Value>(conditional, 1)
-                                         : std::span<const json::Value>(conditional->ArrayOrEmpty());
-                for (const json::Value& entry : entries) {
-                    if (!entry.IsObject())
-                        continue;
-                    bool apply = true;
-                    if (const json::Value* requiresJson = entry.Find("requires")) {
-                        json::Value condition =
-                            Sub(*requiresJson, ownVars ? *ownVars : parentVars, &report.unresolvedVariables);
-                        if (condition.IsString() && UsesBindings(condition.StringOrEmpty())) {
-                            json::Value result;
-                            if (EvaluateScreenCondition(condition.StringOrEmpty(), result)) {
-                                apply = Truthy(result);
-                            } else {
-
-                                json::Value deferred = json::Value::MakeObject();
-                                deferred.Set("requires", condition);
-                                for (const auto& [key, value] : entry.ObjectOrEmpty())
-                                    if (key.starts_with('$'))
-                                        deferred.Set(key,
-                                                     Sub(value, ownVars ? *ownVars : parentVars, nullptr));
-                                runtimeConditions.push_back(std::move(deferred));
-                                continue;
-                            }
-                        } else if (condition.IsString() && IsExpression(condition.StringOrEmpty())) {
-                            ExprEnv env;
-                            json::Value result;
-                            apply = EvalExpression(condition.StringOrEmpty(), env, result) && Truthy(result);
+            if (const json::Value* own = layer->Find("variables"); own && !own->IsNull())
+                conditional = own;
+        }
+        if (conditional) {
+            const auto entries = conditional->IsObject()
+                                     ? std::span<const json::Value>(conditional, 1)
+                                     : std::span<const json::Value>(conditional->ArrayOrEmpty());
+            for (const json::Value& entry : entries) {
+                if (!entry.IsObject())
+                    continue;
+                bool apply = true;
+                if (const json::Value* requiresJson = entry.Find("requires")) {
+                    json::Value condition =
+                        Sub(*requiresJson, ownVars ? *ownVars : parentVars, &report.unresolvedVariables);
+                    if (condition.IsString() && UsesBindings(condition.StringOrEmpty())) {
+                        json::Value result;
+                        if (EvaluateScreenCondition(condition.StringOrEmpty(), result)) {
+                            apply = Truthy(result);
                         } else {
-                            apply = Truthy(condition);
+
+                            json::Value deferred = json::Value::MakeObject();
+                            deferred.Set("requires", condition);
+                            for (const auto& [key, value] : entry.ObjectOrEmpty())
+                                if (key.starts_with('$'))
+                                    deferred.Set(key,
+                                                 Sub(value, ownVars ? *ownVars : parentVars, nullptr));
+                            runtimeConditions.push_back(std::move(deferred));
+                            continue;
                         }
+                    } else if (condition.IsString() && IsExpression(condition.StringOrEmpty())) {
+                        ExprEnv env;
+                        json::Value result;
+                        apply = EvalExpression(condition.StringOrEmpty(), env, result) && Truthy(result);
+                    } else {
+                        apply = Truthy(condition);
                     }
-                    if (!apply)
-                        continue;
-                    for (const auto& member : entry.ObjectOrEmpty())
-                        if (!member.first.empty() && member.first[0] == '$')
-                            AssignVariable(writable(), member.first, member.second, &chainDefaults);
                 }
+                if (!apply)
+                    continue;
+                for (const auto& member : entry.ObjectOrEmpty())
+                    if (!member.first.empty() && member.first[0] == '$')
+                        AssignVariable(writable(), member.first, member.second, &chainDefaults);
             }
         }
         const Scope& vars = ownVars ? *ownVars : parentVars;
