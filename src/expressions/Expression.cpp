@@ -26,6 +26,7 @@ enum class Op {
     literal,
     binding,
     variable,
+    group,
     positive,
     negate,
     logical_not,
@@ -195,6 +196,21 @@ class Compiler {
         return true;
     }
 
+    // Bedrock evaluates a parenthesized group like an expression of its own, so a property name that
+    // its text operators produce is looked up there.
+    bool close_group() {
+        switch (program_.back().op) {
+        case Op::binding:
+        case Op::variable:
+        case Op::add:
+        case Op::subtract:
+        case Op::multiply:
+            return emit(Op::group);
+        default:
+            return true;
+        }
+    }
+
     bool expression(int precedence, size_t depth) {
         if (depth > max_depth || !primary(depth))
             return false;
@@ -227,7 +243,7 @@ class Compiler {
         if (match("+"))
             return primary(depth + 1) && emit(Op::positive);
         if (match("("))
-            return expression(0, depth + 1) && match(")");
+            return expression(0, depth + 1) && match(")") && close_group();
         space();
         if (pos_ == text_.size())
             return false;
@@ -560,6 +576,14 @@ struct Interpreter {
                          next.value.StringOrEmpty().starts_with('#'))
                     next = ReadBinding(next.value.StringOrEmpty(), env);
                 break;
+            case Op::group:
+                if (stack.empty())
+                    return false;
+                if (stack.back().reference == Reference::none)
+                    continue;
+                next = ReadBinding(stack.back().value.StringOrEmpty(), env);
+                stack.pop_back();
+                break;
             case Op::positive:
             case Op::negate:
             case Op::logical_not:
@@ -584,7 +608,6 @@ struct Interpreter {
             return false;
         auto& result = stack.back();
         if (result.reference != Reference::none) {
-            // Only a reference that survives reduction as the final operand is looked up here.
             result = ReadBinding(result.value.StringOrEmpty(), env);
             if (!Normalize(result.value, copied))
                 return false;

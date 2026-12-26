@@ -116,7 +116,10 @@ int main() {
 
     CHECK(EvalExpression("('#' + 'x')", env, result) && result.IntegerOr(std::numeric_limits<std::int64_t>::min()) == binding);
     CHECK(EvalExpression("('#' + 'x' + '-suffix')", {}, result) && result.StringOrEmpty() == "#x-suffix");
-    CHECK(EvalExpression("(('#' + 'x') + 1)", env, result) && result.IntegerOr(std::numeric_limits<std::int64_t>::min()) == 1);
+    CHECK(EvalExpression("('#' + 'x' + 1)", env, result) && result.NumberOr() == 1);
+    CHECK(EvalExpression("(('#' + 'x') + 1)", env, result) && result.IntegerOr(std::numeric_limits<std::int64_t>::min()) == binding + 1);
+    CHECK(EvalExpression("('icons/' + ('#' + 'x'))", env, result) && result.StringOrEmpty() == "icons/" + std::to_string(binding));
+    CHECK(EvalExpression("('icons/' + ('#' + 'missing'))", env, result) && result.StringOrEmpty() == "icons/");
     CHECK(EvalExpression("('#x')", env, result) && result.IsString() && result.StringOrEmpty() == "#x");
     CHECK(EvalExpression("('#' + 'missing')", env, result) && result.IsNull());
     CHECK(EvalExpression("('%.2s' * '#x-extra')", env, result) && result.IntegerOr(std::numeric_limits<std::int64_t>::min()) == binding);
