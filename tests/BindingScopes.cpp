@@ -166,6 +166,35 @@ int main() {
     timetable.set_collection_rows("arrivals", {{"second", {{"#delay", value(11)}}}});
     CHECK(number(find(timetable.layout(view), "row"), "#capture") == 11);
 
+    value captionDocument;
+    CHECK(value::Parse(R"JSON({
+        "namespace":"caption",
+        "screen":{"type":"screen","controls":[
+            {"row":{"type":"label","collection_name":"rows","text":"#text",
+                "property_bag":{"#counter":0},"bindings":[
+                {"binding_type":"collection","binding_collection_name":"rows","binding_name":"#raw",
+                    "binding_condition":"always_when_visible"},
+                {"binding_type":"view","source_property_name":"(#raw - '|')","target_property_name":"#caption"},
+                {"binding_type":"view","source_property_name":"#caption","target_property_name":"#text"},
+                {"binding_type":"view","source_property_name":"(#counter + 1)","target_property_name":"#counter"},
+                {"binding_name":"#shown","binding_name_override":"#visible"}
+            ]}}
+        ]}
+    })JSON", captionDocument, gridError));
+    auto caption = ctx.create_document(captionDocument, "caption.screen");
+    caption.set("#shown", value(false));
+    caption.set_collection_rows("rows", {{"first", {{"#raw", value("|Open pack|")}}}});
+    CHECK(paths(caption.layout(view), "row").empty());
+    caption.set("#shown", value(true));
+    CHECK(find(caption.layout(view), "row").text == "Open pack");
+    CHECK(number(find(caption.layout(view), "row"), "#counter") == 1);
+    caption.set_collection_rows("rows", {{"first", {{"#raw", value("|Close pack|")}}}});
+    CHECK(find(caption.layout(view), "row").text == "Close pack");
+    caption.set("#shown", value(false));
+    CHECK(paths(caption.layout(view), "row").empty());
+    caption.set("#shown", value(true));
+    CHECK(find(caption.layout(view), "row").text == "Close pack");
+
     // A search filter read from a control the screen does not have stays empty, so rows that
     // compare against it remain visible; once the search box exists, it filters them.
     value filterDocument;

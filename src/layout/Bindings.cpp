@@ -484,7 +484,9 @@ void Evaluator::ApplyBindings(LNode& n, const std::vector<Collection>& collectio
         return entry->second;
     }();
     bool hasGated = false;
-    for (int pass = 0; pass == 0 || (pass == 1 && hasGated); ++pass) {
+    bool hasView = false;
+    std::vector<std::string> refreshed;
+    for (int pass = 0; pass == 0 || (pass == 1 && hasGated) || (pass == 2 && !refreshed.empty()); ++pass) {
         for (size_t i = 0; i < n.src->bindings.size(); ++i) {
             const auto bi = order.empty() ? i : order[i];
             const auto& b = n.src->bindings[bi];
@@ -498,6 +500,7 @@ void Evaluator::ApplyBindings(LNode& n, const std::vector<Collection>& collectio
             }
             const auto* bindingType = b.Find("binding_type");
             const auto type = bindingType ? bindingType->StringOr("global") : "global";
+            hasView |= type == "view";
             if (type == "none")
                 continue;
             const auto* gate = b.Find("binding_condition");
@@ -519,7 +522,10 @@ void Evaluator::ApplyBindings(LNode& n, const std::vector<Collection>& collectio
             // it), and adoption keeps the binding record's visibility history as a rebuild would.
             if (gated)
                 hasGated = true;
-            if (gated != (pass == 1))
+            // View expressions can use item text supplied by a visibility-gated host
+            // binding. Keep the early subscription for visibility, then refresh it after
+            // the host values arrive. Only the view expression runs in the last pass.
+            if (pass == 2 ? type != "view" : gated != (pass == 1))
                 continue;
             bool visible = parentVisible;
             if (gated) {
@@ -554,7 +560,7 @@ void Evaluator::ApplyBindings(LNode& n, const std::vector<Collection>& collectio
                 if (entry != state.end()) {
                     rec = &entry->second;
                     recKey = &entry->first;
-                    if (n.memo)
+                    if (n.memo && pass != 2)
                         n.memo->bindingRecs.push_back(rec);
                     rec->ownerSize = n.instanceKey.size();
                     if (rec->seen != services.anim->epoch) {
@@ -565,6 +571,15 @@ void Evaluator::ApplyBindings(LNode& n, const std::vector<Collection>& collectio
                     rec->visible = visible;
                 }
             }
+            const auto deliver = [&](const std::string& target, json::Value value) {
+                if (pass != 0 && hasView) {
+                    const auto* previous = n.bag.Find(target);
+                    if ((!previous || *previous != value) &&
+                        std::ranges::find(refreshed, target) == refreshed.end())
+                        refreshed.push_back(target);
+                }
+                n.bag.Set(target, std::move(value));
+            };
             const auto apply = [&](const std::string& target, json::Value value) {
                 const bool offset = target == "#offset" || target == "#anchored_offset_value_x" ||
                                     target == "#anchored_offset_value_y";
@@ -575,7 +590,7 @@ void Evaluator::ApplyBindings(LNode& n, const std::vector<Collection>& collectio
                     rec->hasValue = true;
                     rec->delivered = true;
                 }
-                n.bag.Set(target, std::move(value));
+                deliver(target, std::move(value));
                 if (deliverOffset)
                     ApplyOffsetBinding(n, target, vars);
             };
@@ -590,10 +605,10 @@ void Evaluator::ApplyBindings(LNode& n, const std::vector<Collection>& collectio
                 if (rec) {
                     rec->delivered = false;
                     if (rec->hasValue)
-                        n.bag.Set(target, rec->value);
+                        deliver(target, rec->value);
                 }
                 if ((!rec || !rec->hasValue) && target == "#visible" && !n.bag.Find(target))
-                    n.bag.Set(target, json::Value(false));
+                    deliver(target, json::Value(false));
             };
             if (type == "collection_details") {
                 const auto* name = b.Find("binding_collection_name");
@@ -638,6 +653,8 @@ void Evaluator::ApplyBindings(LNode& n, const std::vector<Collection>& collectio
                     continue;
                 const auto* source = FindViewSource(n, b, vars);
                 if (!source) {
+                    if (pass == 2)
+                        continue;
                     const auto& name = target->StringOrEmpty();
                     missing(name);
                     // With no source control the target keeps its empty default, so expressions
@@ -650,32 +667,41 @@ void Evaluator::ApplyBindings(LNode& n, const std::vector<Collection>& collectio
                     }
                     continue;
                 }
+                // Repeated evaluation must not write an unrelated view result. In
+                // particular, some view expressions read their own previous output.
+                bool readsRefreshed = false;
+                const auto markRead = [&](const LNode& control, const std::string& name) {
+                    readsRefreshed |= pass == 2 && &control == &n &&
+                                      std::ranges::find(refreshed, name) != refreshed.end();
+                };
+                const auto read = [&](const std::string& name, json::Value& out) {
+                    markRead(*source, name);
+                    return Lookup(*source, name, vars, out);
+                };
                 json::Value result;
                 std::string text = expr->StringOrEmpty();
+                bool found;
                 if (!IsExpression(text) && !text.empty() && (text[0] == '#' || text[0] == '$')) {
-                    if (!Lookup(*source, text, vars, result)) {
-                        missing(target->StringOrEmpty());
-                        continue;
-                    }
-                    if (result.IsString() && !result.IsLiteralString() && result.StringOrEmpty().size() > 1 &&
-                        result.StringOrEmpty()[0] == '#' && result.StringOrEmpty() != target->StringOrEmpty())
+                    found = read(text, result);
+                    if (found && result.IsString() && !result.IsLiteralString() &&
+                        result.StringOrEmpty().size() > 1 && result.StringOrEmpty()[0] == '#' &&
+                        result.StringOrEmpty() != target->StringOrEmpty()) {
+                        markRead(n, result.StringOrEmpty());
                         if (const json::Value* named = n.bag.Find(result.StringOrEmpty()))
                             result = *named;
+                    }
                 } else {
                     ExprEnv env;
-                    env.binding = [&](const std::string& name, json::Value& out) {
-                        return Lookup(*source, name, vars, out);
-                    };
-                    env.variable = [&](const std::string& name, json::Value& out) {
-                        return Lookup(*source, name, vars, out);
-                    };
-                    if (!EvalExpression(text, env, result)) {
-                        missing(target->StringOrEmpty());
-                        continue;
-                    }
+                    env.binding = read;
+                    env.variable = read;
+                    found = EvalExpression(text, env, result);
                 }
-
-                apply(target->StringOrEmpty(), std::move(result));
+                if (pass != 2 || readsRefreshed) {
+                    if (found)
+                        apply(target->StringOrEmpty(), std::move(result));
+                    else
+                        missing(target->StringOrEmpty());
+                }
                 continue;
             }
             const json::Value* nameJson = b.Find("binding_name");
@@ -715,7 +741,7 @@ void Evaluator::ApplyBindings(LNode& n, const std::vector<Collection>& collectio
                 if (rec) {
                     rec->delivered = false;
                     if (rec->hasValue)
-                        n.bag.Set(target, rec->value);
+                        deliver(target, rec->value);
                 }
                 continue;
             }
