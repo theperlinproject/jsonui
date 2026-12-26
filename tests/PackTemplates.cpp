@@ -75,6 +75,9 @@ int main() {
         "rows":{"type":"stack_panel","$first|default":1,"controls":[
             {"a@shop.row":{"$at":"($first + 0)"}},{"b@shop.row":{"$at":"($first + 1)"}}]},
 
+        "feed":{"type":"stack_panel","size":[100,100],"factory":{"name":"lines","max_children_size":2,
+            "control_ids":{"line":"@shop.feed_line"}}},
+        "feed_line":{"type":"label","text":"$line","localize":false},
         "toast_page":{"type":"panel","controls":[{"toast@shop.toast":{}}]},
         "toast":{"type":"stack_panel","size":[100,"100%c"],"controls":[
             {"gap":{"type":"panel","size":[0,-5]}},{"first":{"type":"panel","size":[100,10]}},
@@ -148,6 +151,21 @@ int main() {
         if (node.type == "label")
             kept.push_back(node.text);
     CHECK(kept == std::vector<std::string>({"one", "two"}));
+
+    auto feed = ctx.create_document(pack, "shop.feed");
+    std::vector<factory_item> lines;
+    for (const auto* text : {"old", "newer", "newest"}) {
+        factory_item line;
+        line.id = "line";
+        line.vars["$line"] = value(text);
+        lines.push_back(std::move(line));
+    }
+    feed.set_factory("lines", std::move(lines));
+    kept.clear();
+    for (const auto& node : feed.layout(view).controls)
+        if (node.type == "label")
+            kept.push_back(node.text);
+    CHECK(kept == std::vector<std::string>({"newer", "newest"}));
 
     // Filling children are siblings too.
     const auto timeline = layout("shop.timeline");

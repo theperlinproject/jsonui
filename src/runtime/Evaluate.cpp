@@ -1186,8 +1186,19 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
             std::unordered_map<std::string, size_t> occurrences;
             size_t ordinal = 0;
             const auto items = Factory(name);
+            const auto listed = [&](const FactoryItem& item) {
+                return cloneByName ? !node.factoryControls.empty()
+                                   : std::ranges::any_of(node.factoryControls, [&](const auto& entry) {
+                                         return entry.first == item.id;
+                                     });
+            };
+            int skipped = firstKept(static_cast<int>(std::ranges::count_if(*items, listed)));
             for (const FactoryItem& item : *items) {
                 const auto position = ordinal++;
+                if (skipped > 0 && listed(item)) {
+                    --skipped;
+                    continue;
+                }
                 if (generated >= limit)
                     break;
                 for (const auto& entry : node.factoryControls)
