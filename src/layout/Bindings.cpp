@@ -462,6 +462,44 @@ void Evaluator::ApplyOffsetBinding(LNode& n, std::string_view target, const Vars
         services.anim->anchoredOffsets.insert_or_assign(n.instanceKey, *n.anchoredOffset);
 }
 
+namespace {
+// Whether a property of the control comes only from its own values that wait for the control to show.
+bool AwaitsGated(const LNode& n, const std::string& property, std::vector<std::string>& visited) {
+    if (std::ranges::find(n.gatedBindingTargets, property) != n.gatedBindingTargets.end())
+        return true;
+    if (std::ranges::find(visited, property) != visited.end())
+        return false;
+    visited.push_back(property);
+    bool computed = false;
+    for (const auto& b : n.src->bindings) {
+        const auto* target = b.IsObject() ? b.Find("target_property_name") : nullptr;
+        if (!target || target->StringOrEmpty() != property)
+            continue;
+        const auto* source = b.Find("source_control_name");
+        const auto* expression = b.Find("source_property_name");
+        if (computed || !expression || (source && source->StringOrEmpty() != n.src->name))
+            return false;
+        const auto& text = expression->StringOrEmpty();
+        bool quoted = false;
+        for (std::size_t at = 0; at < text.size(); ++at) {
+            quoted ^= text[at] == '\'';
+            if (quoted || text[at] != '#')
+                continue;
+            auto end = at + 1;
+            while (end < text.size() &&
+                   (std::isalnum(static_cast<unsigned char>(text[end])) || text[end] == '_'))
+                ++end;
+            if (!AwaitsGated(n, text.substr(at, end - at), visited))
+                return false;
+            computed = true;
+            at = end - 1;
+        }
+    }
+    visited.pop_back();
+    return computed;
+}
+}
+
 void Evaluator::ApplyBindings(LNode& n, const std::vector<Collection>& collections, const Vars* vars,
                               bool parentVisible) {
 
@@ -485,6 +523,7 @@ void Evaluator::ApplyBindings(LNode& n, const std::vector<Collection>& collectio
     }();
     bool hasGated = false;
     bool hasView = false;
+    std::optional<bool> showsItself;
     std::vector<std::string> refreshed;
     for (int pass = 0; pass == 0 || (pass == 1 && hasGated) || (pass == 2 && !refreshed.empty()); ++pass) {
         for (size_t i = 0; i < n.src->bindings.size(); ++i) {
@@ -532,8 +571,14 @@ void Evaluator::ApplyBindings(LNode& n, const std::vector<Collection>& collectio
                 const auto* defaults = n.src->props.Find("property_bag");
                 if (n.bag.Find("#visible") || (defaults && defaults->Find("#visible"))) {
                     json::Value value;
-                    if (Lookup(n, "#visible", vars, value))
-                        visible = visible && Truthy(value);
+                    if (visible && Lookup(n, "#visible", vars, value) && !Truthy(value)) {
+                        // A control cannot stay hidden for a value it only reads while it shows.
+                        if (!showsItself) {
+                            std::vector<std::string> visited;
+                            showsItself = AwaitsGated(n, "#visible", visited);
+                        }
+                        visible = *showsItself;
+                    }
                 } else if (const auto* v = n.src->props.Find("visible")) {
                     const auto resolved = Resolve(n, *v, vars);
                     visible =

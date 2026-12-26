@@ -49,6 +49,22 @@ int main() {
 
         "cell":{"type":"label","text":"#label","localize":false,"collection_index":"$at",
             "bindings":[{"binding_type":"collection","binding_collection_name":"goods","binding_name":"#label"}]},
+        "drawer":{"type":"stack_panel","collection_name":"goods","bindings":[
+            {"binding_name":"#open","binding_name_override":"#visible"}],"controls":[
+            {"first@shop.kit":{"collection_index":0}},{"second@shop.kit":{"collection_index":1}}]},
+        "kit":{"type":"label","text":"#item","localize":false,"bindings":[
+            {"binding_type":"collection","binding_collection_name":"goods","binding_name":"#label",
+                "binding_condition":"always_when_visible"},
+            {"binding_type":"view","source_property_name":"('@' + #label)","target_property_name":"#item"},
+            {"binding_type":"view","source_property_name":"(not (#item = '@'))","target_property_name":"#visible"}]},
+        "channel":{"type":"panel","controls":[
+            {"kept":{"type":"panel","size":[0,0],"property_bag":{"#last":""},"bindings":[{"binding_name":"#title"},
+                {"binding_name":"#title","binding_name_override":"#last","binding_condition":"always_when_visible"},
+                {"binding_type":"view","target_property_name":"#visible","source_property_name":
+                    "(not (#title = #last) and not ((#title - 'timer;') = #title))"}]}},
+            {"timer":{"type":"label","text":"#text","localize":false,"bindings":[{"binding_type":"view",
+                "source_control_name":"kept","source_property_name":"('@' + #last)",
+                "target_property_name":"#text"}]}}]},
         "row":{"type":"panel","$row_name":"('row' + $at)","collection_name":"goods",
             "controls":[{"$row_name@shop.cell":{}},{"marker":{"type":"panel","size":[4,4],
                 "bindings":[{"binding_type":"view","source_control_name":"$row_name",
@@ -92,6 +108,30 @@ int main() {
     const auto& listed = rows.layout(view);
     CHECK(find(listed, "row1").text == "one");
     CHECK(std::ranges::count(listed.controls, "marker", &control::id) == 1);
+
+    // A slot reads its text only while it shows, and shows only when it has a text.
+    auto drawer = ctx.create_document(pack, "shop.drawer");
+    drawer.set("#open", value(false));
+    drawer.set_collection("goods", {{{"#label", value("sword")}}, {{"#label", value("")}}});
+    CHECK(!seek(drawer.layout(view), "first"));
+    drawer.set("#open", value(true));
+    for (int i = 0; i < 2; ++i) {
+        CHECK(find(drawer.layout(view), "first").text == "@sword");
+        CHECK(!seek(drawer.layout(view), "second"));
+    }
+    drawer.set_collection("goods", {{{"#label", value("bow")}}, {{"#label", value("arrow")}}});
+    CHECK(find(drawer.layout(view), "first").text == "@bow");
+    CHECK(find(drawer.layout(view), "second").text == "@arrow");
+
+    // A control that also compares a value it always reads stays closed until that value fits.
+    auto channel = ctx.create_document(pack, "shop.channel");
+    const auto timer = [&](const char* title) {
+        channel.set("#title", value(title));
+        return find(channel.layout(view), "timer").text;
+    };
+    CHECK(timer("Welcome") == "@");
+    CHECK(timer("timer;5") == "@timer;5");
+    CHECK(timer("Fight!") == "@timer;5");
 
     // A full factory drops its oldest rows.
     auto latest = ctx.create_document(pack, "shop.latest");
