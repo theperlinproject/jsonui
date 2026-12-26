@@ -496,6 +496,7 @@ struct LNode {
     bool needSibW = false, needSibH = false;
     int textLines = 1;
     float textWidth = 0;
+    float negativeW = 0, negativeH = 0; // authored below zero: pulls the next child of a stack back
     float textMeasureWrap = 0;
     std::vector<std::string> lines;
 

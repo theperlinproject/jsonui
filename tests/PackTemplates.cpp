@@ -47,6 +47,9 @@ int main() {
         "full_page@shop.page":{"$box":"shop.full"},
         "own_rule_page@shop.page":{"$box":"shop.own_rule"},
 
+        "notice":{"type":"panel","$kind|default":"","$marker":"('%' + $kind + '%')",
+            "controls":[{"mark":{"type":"label","text":"$marker","localize":false}}]},
+        "news@shop.notice":{"$kind":"news"},
         "cell":{"type":"label","text":"#label","localize":false,"collection_index":"$at",
             "bindings":[{"binding_type":"collection","binding_collection_name":"goods","binding_name":"#label"}]},
         "drawer":{"type":"stack_panel","collection_name":"goods","bindings":[
@@ -72,6 +75,10 @@ int main() {
         "rows":{"type":"stack_panel","$first|default":1,"controls":[
             {"a@shop.row":{"$at":"($first + 0)"}},{"b@shop.row":{"$at":"($first + 1)"}}]},
 
+        "toast_page":{"type":"panel","controls":[{"toast@shop.toast":{}}]},
+        "toast":{"type":"stack_panel","size":[100,"100%c"],"controls":[
+            {"gap":{"type":"panel","size":[0,-5]}},{"first":{"type":"panel","size":[100,10]}},
+            {"second":{"type":"panel","size":[100,8]}}]},
         "timeline":{"type":"stack_panel","orientation":"horizontal","size":[100,"100%cm"],"controls":[
             {"left":{"type":"panel","size":["fill",60]}},
             {"line":{"type":"panel","size":[4,"100%sm"],"controls":[{"bar":{"type":"image","size":["100%","100% - 2px"]}}]}},
@@ -129,7 +136,7 @@ int main() {
         channel.set("#title", value(title));
         return find(channel.layout(view), "timer").text;
     };
-    CHECK(timer("Welcome") == "@");
+    CHECK(timer("Welcome").empty());
     CHECK(timer("timer;5") == "@timer;5");
     CHECK(timer("Fight!") == "@timer;5");
 
@@ -145,6 +152,12 @@ int main() {
     // Filling children are siblings too.
     const auto timeline = layout("shop.timeline");
     CHECK(find(timeline, "line").bounds.height == 60 && find(timeline, "bar").bounds.height == 58);
+
+    CHECK(find(layout("shop.news"), "mark").text == "%news%");
+
+    const auto toast = layout("shop.toast_page");
+    CHECK(find(toast, "toast").bounds.height == 13);
+    CHECK(find(toast, "second").bounds.y == find(toast, "toast").bounds.y + 5);
 
     CHECK(seek(layout("shop.search"), "hint"));
 

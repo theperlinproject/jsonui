@@ -175,8 +175,8 @@ void Evaluator::Measure(LNode& n, float pw, float ph, float fillW, float fillH, 
                 continue;
             maxW = std::max(maxW, k->w);
             maxH = std::max(maxH, k->h);
-            sumW += k->w;
-            sumH += k->h;
+            sumW += k->w + k->negativeW;
+            sumH += k->h + k->negativeH;
         }
     }
     {
@@ -284,6 +284,8 @@ void Evaluator::Measure(LNode& n, float pw, float ph, float fillW, float fillH, 
     }
     n.w = std::isfinite(w) ? std::max(0.0f, w) : 0.0f;
     n.h = std::isfinite(h) ? std::max(0.0f, h) : 0.0f;
+    n.negativeW = std::isfinite(w) ? std::min(0.0f, w) : 0.0f;
+    n.negativeH = std::isfinite(h) ? std::min(0.0f, h) : 0.0f;
 
     {
         bool redo = false;
@@ -363,11 +365,11 @@ void Evaluator::Place(LNode& n, float ax, float ay) {
             if (vertical) {
                 k->x = (childAnchors ? at.anchorX : 0.f) + at.offsetX;
                 k->y = cursor + at.offsetY;
-                cursor += k->h;
+                cursor += k->h + k->negativeH;
             } else {
                 k->x = cursor + at.offsetX;
                 k->y = (childAnchors ? at.anchorY : 0.f) + at.offsetY;
-                cursor += k->w;
+                cursor += k->w + k->negativeW;
             }
             Place(*k, ax + k->x, ay + k->y);
         }
