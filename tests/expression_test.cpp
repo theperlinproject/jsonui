@@ -122,6 +122,15 @@ int main() {
     CHECK(EvalExpression("('icons/' + ('#' + 'missing'))", env, result) && result.StringOrEmpty() == "icons/");
     CHECK(EvalExpression("('#x')", env, result) && result.IsString() && result.StringOrEmpty() == "#x");
     CHECK(EvalExpression("('#' + 'missing')", env, result) && result.IsNull());
+    ExprEnv partial;
+    partial.binding = [](const std::string& name, json::Value& out) {
+        if (name == "#title")
+            out = json::Value(std::string("timer;5"));
+        return name == "#title";
+    };
+    CHECK(EvalExpression("(not (#title = #kept) and not ((#title - 'timer;') = #title))", partial, result) &&
+          result.BoolOr());
+    CHECK(!EvalExpression("(not (#kept = ''))", partial, result));
     CHECK(EvalExpression("('%.2s' * '#x-extra')", env, result) && result.IntegerOr(std::numeric_limits<std::int64_t>::min()) == binding);
     CHECK(EvalExpression("('#x-extra' - '-extra')", env, result) && result.IntegerOr(std::numeric_limits<std::int64_t>::min()) == binding);
     env.variable = [](const std::string&, json::Value& out) {

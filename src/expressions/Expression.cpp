@@ -558,6 +558,7 @@ struct Interpreter {
         } recycle{stack};
         stack.reserve(16);
         size_t copied = 0;
+        bool absent = false, present = false;
         for (const auto& instruction : program) {
             Operand next;
             switch (instruction.op) {
@@ -566,8 +567,7 @@ struct Interpreter {
                 break;
             case Op::binding:
                 next = ReadBinding(instruction.operand.StringOrEmpty(), env);
-                if (next.value.IsNull())
-                    return false;
+                (next.value.IsNull() ? absent : present) = true;
                 break;
             case Op::variable:
                 if (!env.variable || !env.variable(instruction.operand.StringOrEmpty(), next.value))
@@ -604,7 +604,8 @@ struct Interpreter {
                 return false;
             stack.push_back(std::move(next));
         }
-        if (stack.size() != 1)
+        // A name without a value reads as nothing, unless no name has one yet.
+        if (stack.size() != 1 || (absent && !present))
             return false;
         auto& result = stack.back();
         if (result.reference != Reference::none) {

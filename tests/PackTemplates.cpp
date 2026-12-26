@@ -58,7 +58,7 @@ int main() {
             {"binding_type":"view","source_property_name":"('@' + #label)","target_property_name":"#item"},
             {"binding_type":"view","source_property_name":"(not (#item = '@'))","target_property_name":"#visible"}]},
         "channel":{"type":"panel","controls":[
-            {"kept":{"type":"panel","size":[0,0],"property_bag":{"#last":""},"bindings":[{"binding_name":"#title"},
+            {"kept":{"type":"panel","size":[0,0],"bindings":[{"binding_name":"#title"},
                 {"binding_name":"#title","binding_name_override":"#last","binding_condition":"always_when_visible"},
                 {"binding_type":"view","target_property_name":"#visible","source_property_name":
                     "(not (#title = #last) and not ((#title - 'timer;') = #title))"}]}},
