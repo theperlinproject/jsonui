@@ -1123,12 +1123,17 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
                        target && target->StringOrEmpty() == "#collection_length";
             });
         bool expanded = waitingForVisibility;
+        // Rows are created in order, and a full destination drops its oldest child for each new one.
+        const auto firstKept = [&](int rows) {
+            return maximum > 0 && !front ? std::max(0, rows - maximum) : 0;
+        };
         if (const json::Value* count = n->bag.Find("#collection_length");
             count && count->IsNumber() && !std::isnan(count->NumberOr()) && node.factoryControls.size() == 1) {
             const std::string c = n->Str("collection_name");
-            const int total = static_cast<int>(std::clamp(count->NumberOr(), 0.0, static_cast<double>(limit)));
+            const int rows = static_cast<int>(std::clamp(count->NumberOr(), 0.0, 16384.0));
+            const int first = firstKept(rows), total = std::min(rows, first + limit);
             expanded = true;
-            for (int i = 0; i < total; i++) {
+            for (int i = first; i < total; i++) {
                 std::vector<Collection> inner;
                 if (!collections.empty() && collections.back().name == c && collections.back().index < 0) {
                     inner = collections;
@@ -1146,9 +1151,14 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
         if (const json::Value* ids = n->bag.Find("#collection_length"); ids && ids->IsArray()) {
             expanded = true;
             int index = 0;
+            const int first = firstKept(static_cast<int>(ids->ArrayOrEmpty().size()));
             for (const json::Value& id : ids->ArrayOrEmpty()) {
                 if (generated >= limit)
                     break;
+                if (index < first) {
+                    ++index;
+                    continue;
+                }
                 if (id.IsString())
                     for (const auto& entry : node.factoryControls)
                         if (cloneByName || entry.first == id.StringOrEmpty()) {

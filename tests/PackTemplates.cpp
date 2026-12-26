@@ -61,6 +61,11 @@ int main() {
             {"line":{"type":"panel","size":[4,"100%sm"],"controls":[{"bar":{"type":"image","size":["100%","100% - 2px"]}}]}},
             {"right":{"type":"panel","size":["fill",40]}}]},
 
+        "latest":{"type":"stack_panel","collection_name":"goods","property_bag":{"#collection_length":3},
+            "factory":{"name":"latest","max_children_size":2,"control_name":"shop.latest_item"}},
+        "latest_item":{"type":"label","text":"#label","localize":false,
+            "bindings":[{"binding_type":"collection","binding_collection_name":"goods","binding_name":"#label"}]},
+
         "badge":{"type":"button","size":[20,20],"default_control":"default","hover_control":"hover","pressed_control":"hover",
             "controls":[{"artwork":{"type":"image"}},{"hover":{"type":"image"}}]}
     })UI",
@@ -81,6 +86,15 @@ int main() {
     const auto& listed = rows.layout(view);
     CHECK(find(listed, "row1").text == "one");
     CHECK(std::ranges::count(listed.controls, "marker", &control::id) == 1);
+
+    // A full factory drops its oldest rows.
+    auto latest = ctx.create_document(pack, "shop.latest");
+    latest.set_collection("goods", {{{"#label", value("zero")}}, {{"#label", value("one")}}, {{"#label", value("two")}}});
+    std::vector<std::string> kept;
+    for (const auto& node : latest.layout(view).controls)
+        if (node.type == "label")
+            kept.push_back(node.text);
+    CHECK(kept == std::vector<std::string>({"one", "two"}));
 
     // Filling children are siblings too.
     const auto timeline = layout("shop.timeline");
