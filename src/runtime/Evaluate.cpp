@@ -731,6 +731,11 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
     ApplyBindings(*n, collections, vars, parentVisible);
     applyOverrides();
     MaterializeDefaults(*n, vars);
+    // The label of a text field has an empty text, not a missing one, before anything is typed.
+    if (const auto* own = n->IsLabel() ? node.props.Find("property_bag") : nullptr)
+        if (const auto* field = own->Find("#property_field");
+            field && field->StringOrEmpty().starts_with('#') && !n->bag.Find(field->StringOrEmpty()))
+            n->bag.Set(field->StringOrEmpty(), json::Value(std::string()));
     ResolveProps(*n, vars);
     if (services.radioSelection && n->type == "toggle" && n->Bool("radio_toggle_group", false)) {
         const auto group = n->Str("toggle_name");

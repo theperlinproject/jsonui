@@ -66,6 +66,12 @@ int main() {
         "latest_item":{"type":"label","text":"#label","localize":false,
             "bindings":[{"binding_type":"collection","binding_collection_name":"goods","binding_name":"#label"}]},
 
+        "search":{"type":"panel","controls":[
+            {"box":{"type":"edit_box","text_control":"typed","controls":[{"typed":{"type":"label","text":"#query",
+                "property_bag":{"#property_field":"#query"}}}]}},
+            {"hint":{"type":"label","text":"Search","localize":false,"bindings":[{"binding_type":"view",
+                "source_control_name":"typed","source_property_name":"(#query = '')","target_property_name":"#visible"}]}}]},
+
         "badge":{"type":"button","size":[20,20],"default_control":"default","hover_control":"hover","pressed_control":"hover",
             "controls":[{"artwork":{"type":"image"}},{"hover":{"type":"image"}}]}
     })UI",
@@ -99,6 +105,8 @@ int main() {
     // Filling children are siblings too.
     const auto timeline = layout("shop.timeline");
     CHECK(find(timeline, "line").bounds.height == 60 && find(timeline, "bar").bounds.height == 58);
+
+    CHECK(seek(layout("shop.search"), "hint"));
 
     const auto badge = layout("shop.badge");
     CHECK(seek(badge, "artwork"));
